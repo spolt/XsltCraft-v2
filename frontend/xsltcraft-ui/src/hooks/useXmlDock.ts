@@ -14,7 +14,6 @@ interface Options {
 export function useXmlDock({ xml, xmlValid, showPane }: Options) {
   const [tab, setTab] = useState<DockTab>('preview')
   const [pretty, setPretty] = useState(true)
-  const [cursorLine, setCursorLine] = useState<number | undefined>()
   const [selection, setSelection] = useState<string | undefined>()
   const editorRef = useRef<MonacoEditor.IStandaloneCodeEditor | null>(null)
 
@@ -46,7 +45,6 @@ export function useXmlDock({ xml, xmlValid, showPane }: Options) {
 
   const handleEditorMount = useCallback((editor: MonacoEditor.IStandaloneCodeEditor) => {
     editorRef.current = editor
-    editor.onDidChangeCursorPosition((e) => setCursorLine(e.position.lineNumber))
     editor.onDidChangeCursorSelection((e) => {
       const text = editor.getModel()?.getValueInRange(e.selection) ?? ''
       setSelection(text.trim() || undefined)
@@ -60,8 +58,6 @@ export function useXmlDock({ xml, xmlValid, showPane }: Options) {
     togglePretty: useCallback(() => setPretty((p) => !p), []),
     display,
     reformatted,
-    /** Biçimli görünümde imleç satırı ham metinle aynı değildir: AI bağlamı ham metni pencereler, satır verilmez. */
-    aiCursorLine: reformatted ? undefined : cursorLine,
     selection,
     openSource,
     locateLine,

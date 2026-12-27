@@ -11,7 +11,7 @@ React 19 · TypeScript 5.9 · Vite 8 · Zustand · TailwindCSS 4 · @dnd-kit · 
 - `XsltCraft.Api` — controllers, rate limiting (klasör: `backend/XsltCraft/`, `.csproj` = `XsltCraft.Api`).
 - `XsltCraft.Application` — servisler, XSLT generator (V1+V2), AI prompt pipeline (`Ai/`, `Prompts/`, `Preview/`).
 - `XsltCraft.Domain` — entity'ler.
-- `XsltCraft.Infrastructure` — EF Core, storage sağlayıcıları, AI provider orchestrator, XSLT worker havuzu + süreç içi grid host'u.
+- `XsltCraft.Infrastructure` — EF Core, storage sağlayıcıları, AI sağlayıcıları, XSLT worker havuzu + süreç içi grid host'u.
 - `XsltCraft.Xslt.Saxon` — Saxon-HE 12.10 (IKVM; tek IKVM/Maven projesi). `XsltCraft.XsltWorker` (izole worker exe) + `XsltCraft.XsltWorker.Contracts` (IPC).
 - **Testler:** `XsltCraft.Tests` (generator/preview/XsltSafety), `XsltCraft.Application.Tests` (AI pipeline + Verify golden), `XsltCraft.Infrastructure.Tests`, `XsltCraft.Xslt.Saxon.Tests`, `XsltCraft.XsltWorker.Tests` (gerçek süreç, parite).
 
@@ -22,11 +22,12 @@ React 19 · TypeScript 5.9 · Vite 8 · Zustand · TailwindCSS 4 · @dnd-kit · 
 - Kullanıcı XSLT'si (Raw, Validate, UserTemplate) **izole worker havuzunda** (`XsltWorker:PoolSize` 2) çalışır. Generator çıktısı iki motorda aynı sonucu veren XPath 1.0 altkümesidir (`XPathPortability`); indirilen `.xslt` 1.0-taşınabilir.
 
 ## AI (opsiyonel, feature-flagged)
-- **Birincil:** Ollama `qwen2.5-coder:3b` (`Ai:Ollama`).
-- **Yedek:** Gemini `gemini-2.5-flash` (`Ai:Gemini:Enabled`, varsayılan kapalı).
-- **Anthropic/Claude sağlayıcısı KODDA YOK.** Kayıtlı sağlayıcılar: `OllamaAssistantProvider`, `GeminiAssistantProvider`; orchestrator `AiProviderOrchestrator`.
-- NDJSON streaming (`PipeWriter` + `FlushAsync`), iki ayrı timeout (connect + first-token), per-user rate limit + günlük token bütçesi. Mid-stream fallback yapılmaz.
-- Prompt'lar embedded markdown (`XsltCraft.Application/Prompts/`): Core/* + Patterns/* (8 UBL-TR pattern pack).
+- **Gemini:** `gemini-3.5-flash-lite`, düzeltme turunda `gemini-helium` (`Ai:Gemini:Enabled`, varsayılan kapalı). `auto` tercihinde önce denenir.
+- **Ollama:** `qwen3.5:9b` (`Ai:Ollama`; Ollama ≥ 0.40, ~8 GB ekran belleği). `auto` tercihinde yedek.
+- **Akış:** yer bulma, düzenlemeyi yerleştirme ve derleme denetimi sunucudadır; sağlayıcı yalnız metin taşır (ADR 010, `docs/ecc/architecture/ai-system.md`).
+- **Anthropic/Claude sağlayıcısı KODDA YOK.** Kayıtlı sağlayıcılar: `GeminiAssistantProvider`, `OllamaAssistantProvider`; sıra `AiProviderRouter`.
+- NDJSON streaming (`PipeWriter` + `FlushAsync`), iki ayrı timeout (connect + first-token), per-user rate limit + günlük token bütçesi. Yarıda kesilen cevap atılıp baştan alınır; iki modelin metni birleşmez.
+- Prompt'lar embedded markdown (`XsltCraft.Application/Prompts/`): `Core/{Assistant,Refactor,Vision}.md`.
 
 ## Database & Storage
 PostgreSQL 16 · EF Core · Npgsql. Storage: `IStorageService` — dev `LocalStorageService`, prod `S3StorageService`/MinIO (S3 uyumlu). `.xslt` ve görseller storage'a yazılır; DB yalnız `storagePath` tutar (istisna: `UserXsltTemplate` içeriği DB'de).

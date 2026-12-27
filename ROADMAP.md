@@ -496,6 +496,8 @@ Her faz sırayla tamamlanmalıdır. Bir sonraki faza geçiş için önceki fazı
 
 ### Görev grubu 8 — AI Asistan (Ollama + Anthropic cloud fallback)
 
+> **2.2.0'da yeniden yazıldı** ([ADR 010](docs/ecc/decisions/010-ai-assistant-locate-edit-verify.md)). Aşağıdaki liste ilk yapının tarihçesidir; adı geçen bazı dosyalar artık yoktur.
+>
 > Referans: [`AI_ASSISTANT_PLAN.md`](AI_ASSISTANT_PLAN.md). **Faz 1 + Faz 2 tamamlandı.** Aşağıdaki kontrol listesi mevcut durumu yansıtır; kalan iyileştirmeler "Faz 3+" başlığı altında toplanmıştır.
 
 #### ✅ Faz 1 — Çekirdek (tamamlandı)

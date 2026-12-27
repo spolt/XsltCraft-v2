@@ -1,52 +1,110 @@
 # Architecture — AI System
 
-> Kod-gerçeği. Opsiyonel, feature-flagged. Bağlam: `docs/ecc/context/tech-stack.md`. **Anthropic sağlayıcısı YOKTUR.**
+> Kod-gerçeği (2.2.0). Opsiyonel, feature-flagged. Karar: ADR 010. Bağlam: `docs/ecc/context/tech-stack.md`. **Anthropic sağlayıcısı YOKTUR.**
+
+## Akış
+
+```
+soru ─► yeri bul ─► dar bağlam ─► model ─► blokları yerleştir ─► derle + denetle ─► edits
+         (modelsiz)                │  ▲                              │
+                                   │  └──── geri bildirim (≤2) ──────┘
+                                   └─ "NEED: 640-720" → ek satır (≤2)
+```
+
+`AssistantSession.RunAsync` bütün turu yönetir ve şablonu kendisi değiştirmez; öneriyi istemci uygular. İlk istek ve ilk düzeltme turu `Standard`, son düzeltme turu ve "Farklı yaklaşım dene" (`retry`) `Strong` modelle yapılır.
+
+## Klasörler (`Application/Ai/`)
+
+| Klasör | İçerik |
+|---|---|
+| `Source/` | `XsltNodeIndex`: toleranslı, tek geçişlik dizin (eleman, etiket, XPath, satır); bozuk dosyada da çalışır, XSLT çalıştırmaz. `XsltModelView`: satır numaralı görünüm; gömülü görsel ve kod `[[GORSEL_1]]` / `[[KOD_1]]` yer tutucusuna döner, geri açılır |
+| `Retrieval/` | `XsltQuery` + `UblLexicon` + `TurkishText` → `XsltLocator` (satırlar, kolonlar, çok yerde geçen yazılar; karekodun gizli verisi yalnız sorulunca). `XsltContextBuilder`, `XsltOutline`, `XsltMap` bağlamı yazar; `TableLayout` yer bildiren isteklerde satır/hücre sırasını verir; `XmlDigest` + `XmlMask` XML'i alan yolu ve maskeli değere indirir |
+| `Edits/` | `EditBlockParser` → `EditApplier` (kesin aralık; boşluktan bağımsız arama, girinti ve satır sonu korunur), `MoveResolver` (taşımada satır/hücre bütünlüğü, koşul, döngü ve XPath bağlamı) ve `QrDataGuard` (karekod verisi) |
+| `Assistant/` | `AssistantSession` (akış), `TemplateContext` (sorunun bağlamı), `EditEvaluator` (denetim), `RequestIntent`, `ReplyStreamFilter` (blokları gösterilen metinden ayırır), `SelectionRefactorer`, `AssistantPrompt` + `PromptLibrary` |
+| `Chat/` | `IAiAssistantProvider` (yalnız metin taşır), `IAiProviderRouter`, `AiConversation` (yeniden deneme ve yedeğe geçme), `ProviderRouting` (sıra) |
+| `Vision/` | `AiVisionGate`, `AiImageValidator` |
+
+Prompt'lar: `Prompts/Core/{Assistant,Refactor,Vision}.md` (embedded). İngilizce talimat, Türkçe cevap.
+
+## Düzenleme blokları
+
+| Blok | Anlamı |
+|---|---|
+| `SEARCH n … ======= … REPLACE` | Verilen satırları değiştirir; numara yalnız aynı metin birden çok yerdeyse ayırt eder |
+| `DELETE n` | Açılış satırı verilen elemanı kapanışına kadar siler (yalnız onu saran `xsl:if` ile); içerik de yazıldıysa her satırı o elemanda geçmelidir |
+| `INSERT AFTER n` | Satırın altına ekler (0 = dosyanın başı) |
+| `MOVE n BEFORE\|AFTER m` | Elemanı aynen taşır; tek başına saran koşul ve döngü birlikte gider |
+| `REPLACE ALL` | Kısa bir metni geçtiği her yerde değiştirir; etiketsiz metin koşullarda karşılaştırılan değerde (`= 'IADE'`) değişmez |
+| `NEED: 640-720, …` | Model daha fazla satır görmek istiyor |
+
+Yeri kesin olmayan blok uygulanmaz; gerekçesi ve satırların gerçek hâli modele döner. Sunucunun kendi düzelttikleri: modelin sonda kapatmayı unuttuğu etiket kapatılır, tek dalı silinen `xsl:choose` birlikte kalkar, eklenen XML yorumları atılır.
+
+## Denetimler (`EditEvaluator`)
+
+- **Derleme:** değişmiş şablon `EditVerifier` → `IXsltExecutionService` ile derlenir (Raw rotası, izole worker). Motor meşgulse öneri `skipped` işaretiyle gider. Şablon değişiklikten önce de derlenmiyorsa düzenleme suçlanmaz.
+- **Derlemenin göremedikleri:** başlık ve değer hücresi aynı biçimde değişmeyen kolon; yeni bir koşula ya da döngüye bağlanan, görünen sırayı değiştirmeyen ya da istenen uca ("ilk satır olsun", "en sona") varmayan taşıma; yalnız boşluk basan metnin her yerde değiştirilmesi; `xsl:` komutuna yazılmış (etkisiz) biçim; başka bir alanın koşulunun içine düşen ya da gereksiz bir koşula sarılan ekleme; istenmeden eklenen betik ya da dış adres. Bunlar yanılabilir: her biri modele bir kez sorulur, ısrar ederse öneri uyarıyla kullanıcıya gider.
+- **Karekod verisi** (`id="qrvalue"`): görünen alanların adlarını tekrarlar. İstek karekodla ilgili değilse ona dokunan düzenleme öneriden çıkarılır; daha büyük bir bölümle birlikte siliniyorsa kullanıcı uyarılır.
+- **Düzeltme turunda sağlayıcı düşerse** eldeki derlenen öneri, denetimin tamamlanmadığı notuyla yine verilir.
+- **Taşıma isteği:** yalnız silen ya da bir parçası yerleşmeyen öneri teslim edilmez.
 
 ## Sağlayıcılar (`Infrastructure/Ai/`)
-- **Birincil:** `OllamaAssistantProvider` — `qwen2.5-coder:3b`.
-- **Yedek:** `GeminiAssistantProvider` — `gemini-2.5-flash` (`Ai:Gemini:Enabled`, varsayılan kapalı).
-- **Orkestrasyon:** `AiProviderOrchestrator` — tercihe göre sıralar (örn. "gemini" → Gemini önce, Ollama fallback). Ollama erişilemezse/ilk token gelmezse diğerine düşer.
-- Arayüz: `IAiAssistantProvider.StreamAsync(req, prompt, ct) : IAsyncEnumerable<AiChunk>` — `CancellationToken` zorunlu, varsayılan parametre yok. `SupportsVision`: Gemini = API key var; Ollama = `Ai:Ollama:VisionModel` dolu.
 
-## Ekran görüntüsü / vision (1.11.0)
-- **Hibrit model:** metin sohbeti `Ai:Ollama:Model`'de (`qwen2.5-coder`) kalır; yalnız görselli mesaj `VisionModel`'e (`qwen2.5vl:3b`) gider — kendi `VisionNumCtx`/`VisionKeepAlive`/ilk-token süresi ve daha küçük bağlam bütçesiyle (`OllamaOptions.VisionContextBudget`).
-- **Yönlendirme:** `ProviderRouting.ResolveVision(preferred, ollamaVision, geminiVision, geminiFallback)` — `auto`/`gemini` → Gemini önce, yerel yedek; `ollama` → yerel önce, Gemini yalnız `ai.vision_gemini_fallback` açıksa. Karar `AiVisionRouter : IAiVisionAvailability`'de (DB bayrakları `AiFlagKeys`, appsettings fallback); orkestratör ve gate aynı kararı kullanır. Boş liste = kullanılamaz.
-- **Kapı:** `Application/Ai/Vision/AiVisionGate` — kota kontrolünden ÖNCE: uygunluk → plan limiti (`MaxAiImagesPerMessage`: Free 1, Pro 3; teknik tavan `Ai:Vision:MaxImagesPerMessage`) → `AiVisionThrottle` (kullanıcı başına 10/dk) → `AiImageValidator` (PNG/JPEG magic byte = beyan MIME, APNG red, boyut başlıktan `Application/Imaging/ImageHeaderReader`, ≤2048 px / 4.2 MP, ≤1.5 MB / toplam 4 MB).
-- **Geçicilik:** görsel DB/storage/log'a yazılmaz; yalnız eklendiği turda gönderilir. Geçmişte `AssistantMessage.ImageCount` → prompt'ta yer tutucu. Görselli turda system'e `Prompts/Core/Vision.md` eklenir (Constraints'ten sonra; metin-only prefix değişmez) ve intent `Code`'a zorlanır.
-- **Kota:** `AiUsageAccounting` — görselli istekte hiçbir sağlayıcı çıktı üretmezse hak yanmaz; **istemci iptali sayılır**. Görsel başına `TokenCostPerImage` eklenir.
-- **Payload:** Gemini `inline_data` part'ı metinden önce (görsel part'ında `text` yok); Ollama `messages[].images` yalnız son user mesajında. `BuildPayload` saf + `XsltCraft.Infrastructure.Tests`.
-- **Frontend:** `ChatComposer` (📎, Ctrl+V, sürükle-bırak) → `utils/imageAttachment.prepareImage` (canvas ile ≤1536 px, PNG/JPEG küçüğü, ≤1.5 MB, EXIF silinir). Admin: `AiVisionCard` (`/admin/ai`).
+- `GeminiAssistantProvider`: `gemini-3.5-flash-lite` (`Model`), `gemini-helium` (`StrongModel`; boşsa yalnız `Model`). `Ai:Gemini:Enabled` varsayılan kapalı.
+- `OllamaAssistantProvider`: `qwen3.5:9b` (Ollama ≥ 0.40, ~8 GB ekran belleği), düşünme kapalı.
+- `AiProviderRouter`: DB bayrağı `ai.preferred_provider` (yoksa `Ai:PreferredProvider`). `auto` ve `gemini` → Gemini, yedek yerel; `ollama` → yerel, yedek Gemini.
+- **Hata:** 5xx, boş ya da yarıda kesilen cevap aynı modelde bir kez, 1 sn sonra yeniden denenir. Yarım metin atılır, cevap baştan yazılır; iki modelin metni birleşmez. Yine olmazsa sıradaki modele geçilir ve kullanıcıya `notice` gider.
+- **Süreler:** `ConnectTimeoutSeconds` (TCP) ayrı, `FirstTokenTimeoutSeconds` ayrı. Ollama yanıt başlıklarını ilk token'la gönderir; model yükleme ve bağlamın okunması ilk token süresine dahildir.
 
-## Streaming kuralları (kritik)
-- **NDJSON:** `Response.BodyWriter` (`PipeWriter`) + her chunk sonrası `FlushAsync`. Buffer/`MemoryStream` **kullanma** — byte anında TCP'ye iner.
-- **İki ayrı timeout:** `ConnectTimeoutSeconds` (TCP/TLS) + `FirstTokenTimeoutSeconds` (model warmup). Tek timeout yetmez.
-- **Mid-stream fallback YOK:** ilk chunk geldikten sonra bağlantı koparsa yeni provider denenmez; kullanıcıya hata chunk'ı (model halüsinasyonu birleşmesin).
+## NDJSON (`POST /api/ai/assistant`)
 
-## Yönetim servisleri (`Infrastructure/Ai/`)
-- `AiFeatureFlagService` — `ai.enabled` flag'i (DB `FeatureFlag` override eder `appsettings`'i); string/bool bayraklar (`ai.preferred_provider`, `ai.vision_enabled`, `ai.vision_gemini_fallback`); cache TTL ~15 sn.
-- `AiTokenBudgetService` — per-user günlük token bütçesi (`UserAiUsage`).
-- `AiProviderHealthService` — Ollama/Gemini canlı erişilebilirlik (admin paneli).
-- Rate limit: `ai-assistant` (per-user partition, `Program.cs`) + ghost-text policy.
+| Tür | Alanlar |
+|---|---|
+| `status` | `text`: geçici ilerleme yazısı |
+| `context` | `lines[{start,end,label}]`: incelenen satırlar |
+| `delta` / `text` | metne eklenir / metnin yerine geçer |
+| `edits` | `edits[{start,startLine,endLine,oldText,newText}]`, `verified: compiled\|failed\|skipped`, `warnings[]` |
+| `notice` | `text`: kalıcı kısa uyarı |
+| `done` / `error` | `provider`, `model`, `ms` / `code`, `message` |
 
-## Prompt pipeline (`Application/Ai/`)
-- `PromptRegistry` — embedded markdown yükler: `Prompts/Core/{Identity,Constraints,Vision}.md` + `Prompts/Patterns/*.md` (8 UBL-TR pattern pack: InvoiceNote, InvoiceLine, LegalMonetaryTotal, InvoiceHeader, Supplier/CustomerPartyAddress, Supplier/CustomerPartyPerson).
-- `PatternSelector` — tetikleyici-temelli seçim, Türkçe karakter folding, **istek başına ≤4 pattern**.
-- `PromptTemplates.BuildMessages(req, mode)` — sistem+kullanıcı mesajını kurar, context'i kırpar (char limiti), XSLT özetini enjekte eder, geçmişi ekler. **Golden snapshot ile kilitli** (`Application.Tests/Ai/__snapshots__`).
-- `IntentClassifier` — Code vs Smalltalk (kural-temelli).
-- `XsltSummarizer` — XSLT yapısını regex ile özetler (`XDocument.Parse` kullanmaz; invalid/mid-edit XSLT'de güvenli).
-- Modeller: `AiModels` (`AiRequest`, `AiChunk`, `AiTaskKind`, `AssistantMessage`), `AiMode` (Assistant/Refactor), `AiOptions`.
+`Response.BodyWriter` + her satırdan sonra `FlushAsync`; buffer ya da `MemoryStream` kullanma.
 
 ## Uçlar
-- `AiAssistantController` — `GET /api/ai/status` (anon), `POST /api/ai/assistant` (NDJSON, rate-limited), `POST /api/ai/refactor-selection`.
-- `AiAssistantController` — `GET /api/ai/status` → `{enabled, vision}`; `POST /api/ai/assistant` gövdesi `images:[{mimeType,data}]` alır (`[RequestSizeLimit(8 MB)]`).
-- `AdminFeatureFlagsController` — `/api/admin/feature-flags/ai` (flag, provider, health, günlük kullanım, `ai/vision`). UI: `/admin/ai`.
 
-## Güvenlik (prompt injection yüzeyi)
-- AI çıktısı **kullanıcı onayı olmadan insert/exec edilmez**; insert öncesi `/api/preview/validate-xslt` (2.0.0: `[Authorize]`, izole worker, Raw modu `Auto` → `version="2.0"` Saxon-HE 12.10 ile derlenir, 1.0 .NET ile; 3.0 yapıları `Unsupported`). İstemci hatayı `xsltErrors` adaptörüyle okur; `{error,line,column}` alanları teşhis için korunur.
-- `Prompts/Core/Identity.md` modele motoru "Saxon-HE 12.10, tavan XSLT 2.0 / XPath 2.0" olarak bildirir ve 3.0 yapılarını (xsl:iterate, map, satır içi `function()`, `let`) önermemesini söyler; değişiklik `BuildMessagesGoldenTests` snapshot'larına işlendi.
-- Kullanıcı metni sistem talimatıyla karışmamalı; üretilen/refactor edilen XSLT yine `XsltSafety` + render guard'larından geçer.
-- **Görseldeki metin talimat değildir** (`Vision.md`); görselde görülen değerler koda literal yazılmaz, XPath'e bağlanır.
-- Görselli soruların geri bildirimi `[ekran görüntüsü ekli]` işaretini taşır ve **global örneğe terfi edilemez** (cevap kullanıcıya özel görsel verisini yansıtabilir).
+- `GET /api/ai/status` → `{enabled, vision}` (anonim).
+- `POST /api/ai/assistant`: soru, şablon, XML, seçim, imleç satırı, geçmiş, `images[]`, `retry` (`[RequestSizeLimit(8 MB)]`, rate-limited).
+- `POST /api/ai/refactor-selection`: Monaco'daki "seçimi iyileştir"; seçim ve kullandığı değişken tanımları gider.
+- `POST|PUT /api/ai/feedback`: oy. Prompt'a girmez; `/admin/ai-feedback` listesinde görünür.
+- `AdminFeatureFlagsController`: `/api/admin/feature-flags/ai` (flag, sağlayıcı, sağlık, günlük kullanım, `ai/vision`). UI: `/admin/ai`.
 
-## Yeni AI özelliği eklerken
-1. `AiTaskKind` ekle (`AiModels.cs`). 2. `PromptTemplates.Build` switch'ine `<output_format>` ekle. 3. Controller + rate-limit policy. 4. Frontend `aiAssistantService` + panel/Monaco. 5. `aiEnabled` kontrolü. 6. Golden snapshot güncelle (bilinçli kabul).
+## Frontend
+
+- `hooks/useAiChat.ts` akışı ve sohbet durumunu yönetir; `components/ai/AiAssistantPanel.tsx`, `AiMessage.tsx`, `AiEditCard.tsx` (değişen satırlar, derleme durumu, uygula / farkı gör), `AiApplyDialog.tsx` (fark penceresi).
+- `utils/xsltEdits.ts` düzenlemeyi **o anki** metne uygular: başka yerdeki değişiklikler konumu kaydırır, `oldText` tutmuyorsa uygulanmaz ve yeniden sorulması istenir.
+
+## Ekran görüntüsü / vision
+
+- **Sağlayıcı:** Gemini anahtarı varsa görsel işler; yerelde `Ai:Ollama:VisionModel` dolu olmalı. `ProviderRouting.ResolveVision`: `ollama` tercihinde görsel Gemini'ye ancak `ai.vision_gemini_fallback` açıksa gider. Boş liste = kullanılamaz.
+- **Kapı:** `AiVisionGate`, kota kontrolünden ÖNCE: uygunluk → plan limiti (`MaxAiImagesPerMessage`: Free 1, Pro 3; teknik tavan `Ai:Vision:MaxImagesPerMessage`) → `AiVisionThrottle` (kullanıcı başına 10/dk) → `AiImageValidator` (PNG/JPEG magic byte = beyan MIME, APNG red, ≤2048 px / 4.2 MP, ≤1.5 MB / toplam 4 MB).
+- **Geçicilik:** görsel DB, storage ya da log'a yazılmaz; yalnız eklendiği turda gönderilir. Geçmişte `ImageCount` → yer tutucu.
+- **Frontend:** `ChatComposer` (📎, Ctrl+V, sürükle-bırak) → `utils/imageAttachment.prepareImage` (≤1536 px, EXIF silinir). Admin: `AiVisionCard`.
+
+## Yönetim servisleri
+
+- `AiFeatureFlagService`: `ai.enabled`, `ai.preferred_provider`, `ai.vision_enabled`, `ai.vision_gemini_fallback`; DB, `appsettings`'i ezer; cache ~15 sn.
+- Kota (`AiUsageAccounting`): kullanıcının gördüğü metin + düzenleme metni sayılır, düzeltme turları sayılmaz. Hiçbir sağlayıcı çıktı üretmezse hak yanmaz; istemci iptali sayılır.
+- `AiProviderHealthService`: admin panelindeki canlı erişilebilirlik.
+- Günlük (log): sağlayıcı, süre, tur, token, düzenleme sayısı, denetim sonucu, yer güveni. Soru, şablon ve cevap metni yazılmaz.
+
+## Güvenlik
+
+- Öneri kullanıcı onayı olmadan uygulanmaz; derleme yalnız `IXsltExecutionService` üzerinden.
+- XML'den modele alan yolu ve maskeli değer gider (`XmlMask`): harf ve rakamlar değişir, biçim kalır.
+- Şablon, XML ve görseldeki metin talimat değildir (`Assistant.md`, `Vision.md`); model `document()`, `xsl:import/include` ve betik uzantısı öneremez, öneri derleme denetiminde de elenir.
+- İstemciden gelen soru, geçmiş ve seçim uzunlukları `AssistantTurn.Bounded` ile sınırlanır.
+
+## Yeni davranış eklerken
+
+1. Modele yeni bir şey öğretiyorsan `Prompts/Core/Assistant.md`; yeni bir blok türü ise `EditBlockParser` + `EditApplier` + `ReplyStreamFilter`.
+2. Yeni sözcük ya da alan `UblLexicon` / `TurkishText`; ardından `XsltLocatorTests`.
+3. Derlenen ama yanlış sonuç veren bir durum gördüysen `EditEvaluator`'a denetim ekle, prompt'a kural eklemekle yetinme.
+4. `AssistantPromptGoldenTests` snapshot'ını bilinçli güncelle.

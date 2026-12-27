@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 
 using XsltCraft.Application.Ai;
+using XsltCraft.Application.Ai.Assistant;
+using XsltCraft.Application.Ai.Chat;
 using XsltCraft.Application.Ai.Vision;
 using XsltCraft.Application.Interfaces;
 using XsltCraft.Domain.Entities;
@@ -20,10 +22,10 @@ namespace XsltCraft.Controllers;
 [Authorize]
 public class AiAssistantController : ControllerBase
 {
-    private readonly AiProviderOrchestrator _orchestrator;
+    private readonly IAssistantSession _session;
+    private readonly ISelectionRefactorer _refactorer;
     private readonly IAiFeatureFlagService _flag;
     private readonly IUsageQuotaService _quota;
-    private readonly IAiExemplarService _exemplars;
     private readonly IAiFeedbackService _feedback;
     private readonly IAiVisionGate _visionGate;
     private readonly IAiVisionAvailability _visionAvailability;
@@ -33,6 +35,8 @@ public class AiAssistantController : ControllerBase
     /// <summary>XSLT+XML+geçmiş ile en fazla 3 görsel (~5,6 MB base64) aynı gövdeyi paylaşır.</summary>
     private const long AssistantMaxBodyBytes = 8 * 1024 * 1024;
 
+    private const string DefaultRefactorGoal = "Seçimi okunabilirlik ve doğruluk açısından iyileştir.";
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -40,20 +44,20 @@ public class AiAssistantController : ControllerBase
     };
 
     public AiAssistantController(
-        AiProviderOrchestrator orchestrator,
+        IAssistantSession session,
+        ISelectionRefactorer refactorer,
         IAiFeatureFlagService flag,
         IUsageQuotaService quota,
-        IAiExemplarService exemplars,
         IAiFeedbackService feedback,
         IAiVisionGate visionGate,
         IAiVisionAvailability visionAvailability,
         IOptions<AiOptions> aiOptions,
         ILogger<AiAssistantController> logger)
     {
-        _orchestrator = orchestrator;
+        _session = session;
+        _refactorer = refactorer;
         _flag = flag;
         _quota = quota;
-        _exemplars = exemplars;
         _feedback = feedback;
         _visionGate = visionGate;
         _visionAvailability = visionAvailability;
@@ -84,36 +88,29 @@ public class AiAssistantController : ControllerBase
             return;
         }
 
-        await StreamAsync(new AiRequest
+        await StreamAsync((userId, accepted) => _session.RunAsync(new AssistantTurn
         {
-            Task = AiTaskKind.Assistant,
-            UserXslt = req.Xslt,
-            UserXml = req.Xml,
-            XmlSelection = req.XmlSelection,
-            Selection = req.XsltSelection,
+            UserId = userId,
+            Question = req.Message ?? string.Empty,
+            Xslt = req.Xslt,
+            XsltSelection = req.XsltSelection,
             XsltCursorLine = req.XsltCursorLine,
-            History = req.History?.Select(h => new AssistantMessage(
-                h.Role,
-                h.Content ?? string.Empty,
-                Math.Clamp(h.ImageCount, 0, _vision.MaxImagesPerMessage))).ToList(),
-            UserRequest = req.Message,
-        }, ct, images);
+            Xml = req.Xml,
+            XmlSelection = req.XmlSelection,
+            History = req.History?.Select(ToMessage).ToList() ?? [],
+            Images = accepted,
+            Retry = req.Retry,
+        }, ct), images, ct);
     }
 
     [HttpPost("refactor-selection")]
     [EnableRateLimiting("ai-assistant")]
+    [RequestSizeLimit(AssistantMaxBodyBytes)]
     public Task RefactorSelection([FromBody] RefactorSelectionRequest req, CancellationToken ct)
-        => StreamAsync(new AiRequest
-        {
-            Task = AiTaskKind.RefactorSelection,
-            UserXslt = req.Xslt,
-            Selection = req.Selection,
-            UserRequest = req.Goal ?? "Seçimi okunabilirlik ve doğruluk açısından iyileştir.",
-        }, ct);
+        => StreamAsync((_, _) => _refactorer.RunAsync(req.Xslt, req.Selection, req.Goal ?? DefaultRefactorGoal, ct), [], ct);
 
     /// <summary>
     /// AI yanıtı için geri bildirim kaydeder. Kota tüketmez (Free kullanıcı da oy verebilir).
-    /// Pozitif kayıtlar sonraki sorularda örnek olarak kullanılır.
     /// </summary>
     [HttpPost("feedback")]
     public async Task<IActionResult> Feedback([FromBody] AiFeedbackRequest req, CancellationToken ct)
@@ -159,7 +156,15 @@ public class AiAssistantController : ControllerBase
         return false;
     }
 
-    private async Task StreamAsync(AiRequest req, CancellationToken ct, IReadOnlyList<AiImagePayload>? images = null)
+    private AssistantMessage ToMessage(AssistantMessageDto m) => new(
+        !string.Equals(m.Role, "assistant", StringComparison.OrdinalIgnoreCase),
+        m.Content ?? string.Empty,
+        Math.Clamp(m.ImageCount, 0, _vision.MaxImagesPerMessage),
+        m.Lines,
+        m.Applied);
+
+    private async Task StreamAsync(
+        Func<Guid, IReadOnlyList<AiImageInput>, IAsyncEnumerable<AiChunk>> run, IReadOnlyList<AiImagePayload> images, CancellationToken ct)
     {
         if (!await _flag.IsEnabledAsync(ct))
         {
@@ -168,18 +173,17 @@ public class AiAssistantController : ControllerBase
             return;
         }
 
-        var userId = GetUserId();
+        if (GetUserId() is not { } userId)
+        {
+            Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
 
         // Görsel kapısı kotadan ÖNCE: reddedilen görsel (geçersiz/limit/throttle) günlük hakkı tüketmez.
-        if (images is { Count: > 0 })
+        IReadOnlyList<AiImageInput> accepted = [];
+        if (images.Count > 0)
         {
-            if (!userId.HasValue)
-            {
-                Response.StatusCode = StatusCodes.Status401Unauthorized;
-                return;
-            }
-
-            var gate = await _visionGate.EvaluateAsync(userId.Value, images, ct);
+            var gate = await _visionGate.EvaluateAsync(userId, images, ct);
             if (!gate.Allowed)
             {
                 Response.StatusCode = gate.Reason switch
@@ -191,35 +195,26 @@ public class AiAssistantController : ControllerBase
                 await WriteJsonAsync(new { error = gate.ErrorCode, upgrade = gate.Upgrade ? true : (bool?)null, message = gate.Message }, ct);
                 return;
             }
-            req.Images = [.. gate.Images];
+            accepted = gate.Images;
         }
 
-        if (userId.HasValue)
+        var check = await _quota.CheckAiAllowedAsync(userId, ct);
+        if (!check.Allowed)
         {
-            var check = await _quota.CheckAiAllowedAsync(userId.Value, ct);
-            if (!check.Allowed)
+            if (check.Reason == QuotaDenyReason.AiRequestLimit)
             {
-                if (check.Reason == QuotaDenyReason.AiRequestLimit)
-                {
-                    // Free kullanıcı günlük 1 soru hakkını doldurdu → Pro'ya yönlendir.
-                    Response.StatusCode = StatusCodes.Status402PaymentRequired;
-                    await WriteJsonAsync(new { error = "ai_request_limit", upgrade = true, message = "Günlük 1 AI soru hakkınız doldu. Sınırsız soru ve 50.000 token/gün için XsltCraft Pro'ya geçin." }, ct);
-                }
-                else
-                {
-                    // Pro kullanıcı günlük token bütçesini doldurdu.
-                    Response.StatusCode = StatusCodes.Status429TooManyRequests;
-                    await WriteJsonAsync(new { error = "budget_exceeded", message = "Günlük AI token bütçeniz doldu. Yarın tekrar deneyin." }, ct);
-                }
-                return;
+                // Free kullanıcı günlük 1 soru hakkını doldurdu → Pro'ya yönlendir.
+                Response.StatusCode = StatusCodes.Status402PaymentRequired;
+                await WriteJsonAsync(new { error = "ai_request_limit", upgrade = true, message = "Günlük 1 AI soru hakkınız doldu. Sınırsız soru ve 50.000 token/gün için XsltCraft Pro'ya geçin." }, ct);
             }
+            else
+            {
+                // Pro kullanıcı günlük token bütçesini doldurdu.
+                Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                await WriteJsonAsync(new { error = "budget_exceeded", message = "Günlük AI token bütçeniz doldu. Yarın tekrar deneyin." }, ct);
+            }
+            return;
         }
-
-        // Öğrenme: kullanıcının (ve global) geçmiş pozitif örneklerinden benzer olanları
-        // prompt'a enjekte et. Yalnızca assistant görevinde ve boş olmayan istekte.
-        // Hata olursa exemplar servisi boş liste döner; sohbet asla kırılmaz.
-        if (req.Task == AiTaskKind.Assistant && userId.HasValue && !string.IsNullOrWhiteSpace(req.UserRequest))
-            req.Exemplars = [.. await _exemplars.GetExemplarsAsync(userId.Value, req.UserRequest, ct)];
 
         Response.StatusCode = StatusCodes.Status200OK;
         Response.ContentType = "application/x-ndjson";
@@ -227,13 +222,19 @@ public class AiAssistantController : ControllerBase
         Response.Headers["X-Accel-Buffering"] = "no";
 
         var writer = Response.BodyWriter;
-        int totalOutputChars = 0;
+        int textChars = 0, editChars = 0;
         try
         {
-            await foreach (var chunk in _orchestrator.StreamAsync(req, ct))
+            await foreach (var chunk in run(userId, accepted))
             {
-                if (chunk.Type == "delta" && chunk.Text != null)
-                    totalOutputChars += chunk.Text.Length;
+                // Kota yalnız kullanıcının gördüğü cevabı sayar; düzeltme turları kullanıcıya yazılmaz.
+                switch (chunk.Type)
+                {
+                    case "delta": textChars += chunk.Text?.Length ?? 0; break;
+                    case "text": textChars = chunk.Text?.Length ?? 0; break;
+                    case "edits": editChars = chunk.Edits?.Sum(e => e.NewText.Length) ?? 0; break;
+                }
+                if (chunk.Stats is { } stats) LogRun(chunk, stats);
                 await WriteChunkAsync(writer, chunk, ct);
             }
         }
@@ -241,30 +242,36 @@ public class AiAssistantController : ControllerBase
         {
             // Client disconnect — sessizce çık.
         }
+        catch (AiProviderException ex)
+        {
+            _logger.LogWarning("AI cevabı alınamadı: {Code}.", ex.Code);
+            await TryWriteErrorAsync(writer, ex.Code, ex.Message);
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "AI streaming sırasında beklenmeyen hata.");
-            try
-            {
-                await WriteChunkAsync(writer, new AiChunk
-                {
-                    Type = "error",
-                    Code = "internal_error",
-                    Message = "AI yanıtı üretilirken sunucu hatası oluştu.",
-                }, CancellationToken.None);
-            }
-            catch { /* yutuldu */ }
+            await TryWriteErrorAsync(writer, "internal_error", "AI yanıtı üretilirken sunucu hatası oluştu.");
         }
         finally
         {
             await writer.CompleteAsync();
-            // Gate'i geçen her istek soru sayacını tüketir (Free 1/gün); token de yaklaşık olarak eklenir.
-            // Tek istisna: görselli istekte hiçbir sağlayıcı çıktı üretmediyse — istemci iptali hariç.
+            // Cevap üretilen her istek soru sayacını tüketir (Free 1/gün); token de yaklaşık olarak eklenir.
+            // Hiçbir sağlayıcı çıktı üretmediyse hak yanmaz — istemci iptali hariç.
             var (countRequest, tokens) = AiUsageAccounting.Compute(
-                req.Images?.Count ?? 0, totalOutputChars, ct.IsCancellationRequested, _vision.TokenCostPerImage);
-            if (userId.HasValue && countRequest)
-                await _quota.IncrementAiAsync(userId.Value, tokens, CancellationToken.None);
+                accepted.Count, textChars + editChars, ct.IsCancellationRequested, _vision.TokenCostPerImage);
+            if (countRequest) await _quota.IncrementAiAsync(userId, tokens, CancellationToken.None);
         }
+    }
+
+    /// <summary>Cevabın nasıl üretildiği; soru, şablon ya da cevap metni günlüğe yazılmaz.</summary>
+    private void LogRun(AiChunk done, AiRunStats stats) => _logger.LogInformation(
+        "AI cevabı: {Provider}/{Model} {Ms} ms, {Calls} tur, token {InputTokens}+{OutputTokens}, düzenleme {Edits} ({Verified}), yer güveni {Confidence:0.00}, geçişler [{Failures}].",
+        done.Provider, done.Model, done.Ms, stats.Calls, stats.InputTokens, stats.OutputTokens, stats.Edits, stats.Verified, stats.Confidence, string.Join(", ", stats.Failures));
+
+    private static async Task TryWriteErrorAsync(System.IO.Pipelines.PipeWriter writer, string code, string message)
+    {
+        try { await WriteChunkAsync(writer, AiChunk.Error(code, message), CancellationToken.None); }
+        catch { /* bağlantı kapandıysa yazılacak yer yok */ }
     }
 
     private Guid? GetUserId()
@@ -302,11 +309,14 @@ public record AssistantRequest(
     string? Message,
     string? XsltSelection = null,
     int? XsltCursorLine = null,
-    List<AssistantImageDto>? Images = null
+    List<AssistantImageDto>? Images = null,
+    bool Retry = false
 );
 
 /// <param name="ImageCount">Geçmiş mesaja eklenmiş görsel sayısı (görseller yeniden gönderilmez).</param>
-public record AssistantMessageDto(string Role, string? Content, int ImageCount = 0);
+/// <param name="Lines">Asistanın o mesajda önerdiği değişikliğin şablondaki güncel satırları.</param>
+/// <param name="Applied">Kullanıcı o değişikliği uyguladı mı.</param>
+public record AssistantMessageDto(string Role, string? Content, int ImageCount = 0, List<int>? Lines = null, bool Applied = false);
 
 /// <param name="Data">Base64, <c>data:</c> öneki olmadan.</param>
 public record AssistantImageDto(string? MimeType, string? Data);

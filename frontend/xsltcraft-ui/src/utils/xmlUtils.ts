@@ -109,3 +109,8 @@ export function parseXmlDocument(content: string): Document | null {
     return null
   }
 }
+
+/** Gömülü ek belgeler (imza görseli, XSLT) atılmış XML: AI bağlamında kullanılmaz, istek gövdesini yüzlerce KB büyütür. */
+export function withoutAttachments(xml: string): string {
+  return xml.replace(/(<(?:[\w-]+:)?EmbeddedDocumentBinaryObject\b[^>]*>)[^<]*/g, '$1')
+}

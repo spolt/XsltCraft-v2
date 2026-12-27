@@ -1,157 +1,164 @@
+using System.Net;
 using System.Text.Json;
 
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
 using XsltCraft.Application.Ai;
+using XsltCraft.Application.Ai.Chat;
 using XsltCraft.Infrastructure.Ai;
 
 namespace XsltCraft.Infrastructure.Tests.Ai;
 
-/// <summary>
-/// Sağlayıcıya giden JSON gövdesi (ağsız). Görselli istekte görsel yalnız son user mesajında olmalı;
-/// metin-only istekte görsel alanı hiç yazılmamalı ve model/ayarlar değişmemeli.
-/// </summary>
+/// <summary>Sağlayıcıya giden istek ve sağlayıcı hatasının kullanıcıya nasıl yansıdığı (gerçek ağ yok).</summary>
 public class ProviderPayloadTests
 {
+    private const string Key = "gizli-anahtar";
     private static readonly AiImageInput Image = new("image/png", "iVBORw0KGgo=", 1536, 864, 8);
 
-    private static AiRequest Request(bool withImage) => new()
-    {
-        Task = AiTaskKind.Assistant,
-        UserRequest = "toplamları sağa hizala",
-        UserXslt = "<xsl:stylesheet version=\"2.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"/>",
-        History =
-        [
-            new AssistantMessage("user", "önceki soru", ImageCount: 1),
-            new AssistantMessage("assistant", "önceki cevap"),
-        ],
-        Images = withImage ? [Image] : null,
-    };
+    private static List<AiChatMessage> Messages(bool withImage) =>
+    [
+        new(AiChatRole.System, "kurallar"),
+        new(AiChatRole.User, "önceki soru"),
+        new(AiChatRole.Assistant, "önceki cevap"),
+        new(AiChatRole.User, "toplamları sağa hizala", withImage ? [Image] : null),
+    ];
+
+    private static JsonElement Json(object payload, JsonSerializerOptions options) => JsonDocument.Parse(JsonSerializer.Serialize(payload, options)).RootElement;
 
     // ── Gemini ───────────────────────────────────────────────────────────────
 
-    private static JsonElement Gemini(AiRequest req)
-    {
-        var payload = GeminiAssistantProvider.BuildPayload(req, prompt: "", new GeminiOptions());
-        return JsonDocument.Parse(JsonSerializer.Serialize(payload, GeminiAssistantProvider.JsonOptions)).RootElement;
-    }
+    private static JsonElement Gemini(bool withImage, AiModelTier tier = AiModelTier.Standard) =>
+        Json(GeminiAssistantProvider.BuildPayload(Messages(withImage), tier, new GeminiOptions()), GeminiAssistantProvider.JsonOptions);
 
     [Fact]
     public void Gemini_WithImage_InlineDataBeforeText_InLastUserTurnOnly()
     {
-        var root = Gemini(Request(withImage: true));
+        var root = Gemini(withImage: true);
 
-        Assert.True(root.TryGetProperty("system_instruction", out _));
+        Assert.Equal("kurallar", root.GetProperty("system_instruction").GetProperty("parts")[0].GetProperty("text").GetString());
         var contents = root.GetProperty("contents").EnumerateArray().ToList();
-        var last = contents[^1];
-        Assert.Equal("user", last.GetProperty("role").GetString());
+        Assert.Equal(["user", "model", "user"], contents.Select(c => c.GetProperty("role").GetString()));
 
-        var parts = last.GetProperty("parts").EnumerateArray().ToList();
+        var parts = contents[^1].GetProperty("parts").EnumerateArray().ToList();
         Assert.Equal(2, parts.Count);
-
-        var inline = parts[0].GetProperty("inline_data");
-        Assert.Equal("image/png", inline.GetProperty("mime_type").GetString());
-        Assert.Equal(Image.Base64, inline.GetProperty("data").GetString());
+        Assert.Equal(Image.Base64, parts[0].GetProperty("inline_data").GetProperty("data").GetString());
         Assert.False(parts[0].TryGetProperty("text", out _)); // "text":"" gönderilirse Gemini 400 döner
-        Assert.Contains("toplamları sağa hizala", parts[1].GetProperty("text").GetString());
-
-        foreach (var earlier in contents[..^1])
-            foreach (var part in earlier.GetProperty("parts").EnumerateArray())
-                Assert.False(part.TryGetProperty("inline_data", out _));
+        Assert.Equal("toplamları sağa hizala", parts[1].GetProperty("text").GetString());
+        Assert.DoesNotContain("inline_data", string.Concat(contents[..^1].Select(c => c.GetRawText())));
     }
 
     [Fact]
-    public void Gemini_TextOnly_HasNoInlineData()
+    public void Gemini_ThinkingLevel_OnlyForStrongModel()
     {
-        var json = JsonSerializer.Serialize(
-            GeminiAssistantProvider.BuildPayload(Request(withImage: false), "", new GeminiOptions()),
-            GeminiAssistantProvider.JsonOptions);
-
-        Assert.DoesNotContain("inline_data", json);
+        Assert.False(Gemini(withImage: false).GetProperty("generationConfig").TryGetProperty("thinkingConfig", out _));
+        Assert.Equal("LOW", Gemini(withImage: false, AiModelTier.Strong).GetProperty("generationConfig").GetProperty("thinkingConfig").GetProperty("thinkingLevel").GetString());
     }
 
     [Fact]
-    public void Gemini_SupportsVision_OnlyWithApiKey()
+    public async Task Gemini_KeyGoesInHeader_ReplyAndUsageAreRead()
     {
-        static bool Supports(string key) => new GeminiAssistantProvider(
-            null!, Microsoft.Extensions.Options.Options.Create(new AiOptions { Gemini = new GeminiOptions { ApiKey = key } }),
-            null!).SupportsVision;
+        var http = new StubHttp(HttpStatusCode.OK, """
+            data: {"candidates":[{"content":{"parts":[{"text":"düşünce","thought":true},{"text":"Mer"}]}}]}
 
-        Assert.True(Supports("key"));
-        Assert.False(Supports(""));
+            data: {"candidates":[{"content":{"parts":[{"text":"haba"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":3,"thoughtsTokenCount":4}}
+
+            """);
+
+        var parts = await Read(GeminiProvider(http));
+
+        Assert.Equal("Merhaba", string.Concat(parts.Select(p => p.Text)));
+        Assert.Equal(new AiReplyEnd("gemini-3.5-flash-lite", false, 10, 7), parts[^1].End);
+        Assert.DoesNotContain(Key, http.Url);
+        Assert.Equal(Key, http.KeyHeader);
     }
+
+    [Theory]
+    [InlineData(HttpStatusCode.TooManyRequests, "gemini_rate_limited", false)]
+    [InlineData(HttpStatusCode.Forbidden, "gemini_auth", true)]
+    [InlineData(HttpStatusCode.InternalServerError, "gemini_http_error", false)]
+    public async Task Gemini_HttpError_BecomesReadableError_WithoutRawBody(HttpStatusCode status, string code, bool providerDown)
+    {
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => Read(GeminiProvider(new StubHttp(status, "iç ayrıntı"))));
+
+        Assert.Equal((code, providerDown), (error.Code, error.ProviderDown));
+        Assert.DoesNotContain("iç ayrıntı", error.Message);
+    }
+
+    [Fact]
+    public async Task Gemini_StreamEndingEarly_IsAnError()
+    {
+        var http = new StubHttp(HttpStatusCode.OK, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"yarım\"}]}}]}\n\n");
+
+        Assert.Equal("gemini_stalled", (await Assert.ThrowsAsync<AiProviderException>(() => Read(GeminiProvider(http)))).Code);
+    }
+
+    private static GeminiAssistantProvider GeminiProvider(StubHttp http) =>
+        new(http, Options.Create(new AiOptions { Gemini = new GeminiOptions { ApiKey = Key } }), NullLogger<GeminiAssistantProvider>.Instance);
 
     // ── Ollama ───────────────────────────────────────────────────────────────
 
-    private static readonly OllamaOptions OllamaCfg = new()
-    {
-        Model = "qwen2.5-coder:3b",
-        VisionModel = "qwen2.5vl:3b",
-        KeepAlive = "30m",
-        VisionKeepAlive = "10m",
-        NumCtx = 32_768,
-        VisionNumCtx = 16_384,
-    };
+    private static readonly OllamaOptions OllamaCfg = new() { Model = "metin", VisionModel = "gorsel" };
 
-    private static JsonElement Ollama(AiRequest req, OllamaOptions? cfg = null)
-    {
-        var payload = OllamaAssistantProvider.BuildPayload(req, prompt: "", cfg ?? OllamaCfg);
-        return JsonDocument.Parse(JsonSerializer.Serialize(payload, OllamaAssistantProvider.JsonOptions)).RootElement;
-    }
+    private static JsonElement Ollama(bool withImage) => Json(OllamaAssistantProvider.BuildPayload(Messages(withImage), OllamaCfg), OllamaAssistantProvider.JsonOptions);
 
     [Fact]
-    public void Ollama_WithImage_UsesVisionModelAndSettings_ImagesOnLastUser()
+    public void Ollama_WithImage_UsesVisionModel_ImagesOnLastUserOnly()
     {
-        var root = Ollama(Request(withImage: true));
+        var root = Ollama(withImage: true);
 
-        Assert.Equal("qwen2.5vl:3b", root.GetProperty("model").GetString());
-        Assert.Equal("10m", root.GetProperty("keep_alive").GetString());
-        Assert.Equal(16_384, root.GetProperty("options").GetProperty("num_ctx").GetInt32());
-
+        Assert.Equal("gorsel", root.GetProperty("model").GetString());
         var messages = root.GetProperty("messages").EnumerateArray().ToList();
-        Assert.Equal("system", messages[0].GetProperty("role").GetString());
-
-        var last = messages[^1];
-        Assert.Equal("user", last.GetProperty("role").GetString());
-        Assert.Equal([Image.Base64], last.GetProperty("images").EnumerateArray().Select(e => e.GetString()));
-
-        foreach (var earlier in messages[..^1])
-            Assert.False(earlier.TryGetProperty("images", out _));
+        Assert.Equal(["system", "user", "assistant", "user"], messages.Select(m => m.GetProperty("role").GetString()));
+        Assert.Equal([Image.Base64], messages[^1].GetProperty("images").EnumerateArray().Select(e => e.GetString()));
+        Assert.All(messages[..^1], m => Assert.False(m.TryGetProperty("images", out _)));
     }
 
     [Fact]
-    public void Ollama_TextOnly_KeepsTextModel_AndNoImagesField()
+    public void Ollama_TextOnly_UsesTextModel_ThinkingOff()
     {
-        var root = Ollama(Request(withImage: false));
+        var root = Ollama(withImage: false);
 
-        Assert.Equal("qwen2.5-coder:3b", root.GetProperty("model").GetString());
-        Assert.Equal("30m", root.GetProperty("keep_alive").GetString());
-        Assert.Equal(32_768, root.GetProperty("options").GetProperty("num_ctx").GetInt32());
+        Assert.Equal("metin", root.GetProperty("model").GetString());
+        Assert.False(root.GetProperty("think").GetBoolean());
+        Assert.Equal(OllamaCfg.NumCtx, root.GetProperty("options").GetProperty("num_ctx").GetInt32());
         Assert.DoesNotContain("\"images\"", root.GetRawText());
     }
 
     [Fact]
-    public void Ollama_WithImage_UsesSmallerVisionContextBudget()
+    public async Task Ollama_ReadsReply_AndReportsCutOff()
     {
-        // Prod benzeri: metin modeli 64K'ya kadar ham XSLT görür; vision bütçesi 6K ham / 12K üst sınır.
-        var cfg = new OllamaOptions
+        var http = new StubHttp(HttpStatusCode.OK, """
+            {"message":{"role":"assistant","content":"Mer"},"done":false}
+            {"message":{"role":"assistant","content":"haba"},"done":false}
+            {"message":{"role":"assistant","content":""},"done":true,"done_reason":"length","prompt_eval_count":12,"eval_count":5}
+            """);
+
+        var parts = await Read(new OllamaAssistantProvider(http, Options.Create(new AiOptions { Ollama = OllamaCfg }), NullLogger<OllamaAssistantProvider>.Instance));
+
+        Assert.Equal("Merhaba", string.Concat(parts.Select(p => p.Text)));
+        Assert.Equal(new AiReplyEnd("metin", true, 12, 5), parts[^1].End);
+    }
+
+    private static async Task<List<AiReplyPart>> Read(IAiAssistantProvider provider)
+    {
+        var parts = new List<AiReplyPart>();
+        await foreach (var part in provider.StreamAsync(Messages(withImage: false), AiModelTier.Standard, CancellationToken.None)) parts.Add(part);
+        return parts;
+    }
+
+    private sealed class StubHttp(HttpStatusCode status, string body) : HttpMessageHandler, IHttpClientFactory
+    {
+        public string Url { get; private set; } = string.Empty;
+        public string? KeyHeader { get; private set; }
+
+        public HttpClient CreateClient(string name) => new(this, disposeHandler: false) { BaseAddress = new Uri("http://localhost:1") };
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            VisionModel = "qwen2.5vl:3b",
-            RawXsltThresholdChars = 64_000,
-            MaxXsltChars = 64_000,
-        };
-        var marker = string.Concat(Enumerable.Repeat("<!-- dolgu -->", 1_500)); // ~21K karakter
-        var xslt = "<xsl:stylesheet version=\"2.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">"
-                   + marker + "</xsl:stylesheet>";
-
-        var textReq = Request(withImage: false);
-        textReq.UserXslt = xslt;
-        var visionReq = Request(withImage: true);
-        visionReq.UserXslt = xslt;
-
-        var textUser = Ollama(textReq, cfg).GetProperty("messages")[1].GetProperty("content").GetString()!;
-        var visionUser = Ollama(visionReq, cfg).GetProperty("messages")[1].GetProperty("content").GetString()!;
-
-        Assert.Contains(xslt, textUser);                                  // metin: tam dosya ham
-        Assert.DoesNotContain(xslt, visionUser);                          // vision: özet/kırpılmış
-        Assert.True(visionUser.Length <= cfg.VisionMaxXsltChars + 200);   // 12K sınırı (+etiketler)
+            Url = request.RequestUri!.ToString();
+            KeyHeader = request.Headers.TryGetValues("x-goog-api-key", out var values) ? values.Single() : null;
+            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
+        }
     }
 }

@@ -24,6 +24,8 @@ interface Props {
   xsltCursorLine?: number
   xmlDeclarationMissing: boolean
   onApplyXslt: (xslt: string) => void
+  /** Satırı XSLT editöründe gösterir. */
+  onRevealLine: (line: number) => void
   confirmLeave: () => boolean
 }
 
@@ -40,6 +42,7 @@ export default function DevPreviewPane({
   xsltCursorLine,
   xmlDeclarationMissing,
   onApplyXslt,
+  onRevealLine,
   confirmLeave,
 }: Props) {
   const aiPane = ai.pane === 'ai'
@@ -93,13 +96,13 @@ export default function DevPreviewPane({
           <AiAssistantPanel
             xslt={xslt}
             xml={xml}
-            xmlCursorLine={xmlDock.aiCursorLine}
             xmlSelection={xmlDock.selection}
             xsltCursorLine={xsltCursorLine}
             xsltSelection={ai.xsltSelection}
             prompt={ai.prompt}
             xmlDeclarationMissing={xmlDeclarationMissing}
             onApplyXslt={onApplyXslt}
+            onRevealLine={onRevealLine}
             confirmLeave={confirmLeave}
             onClose={ai.showPreview}
           />

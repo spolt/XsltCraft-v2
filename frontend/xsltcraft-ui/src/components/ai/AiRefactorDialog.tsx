@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { DiffEditor } from '@monaco-editor/react'
 import { Sparkles, X, StopCircle, Check, RefreshCcw, Loader2 } from 'lucide-react'
-import { useUiPrefsStore } from '../../store/uiPrefsStore'
-import { defineMonacoThemes, monacoThemeId } from '../../theme/monacoThemes'
 import { streamAi, type AiChunk } from '../../services/aiAssistantService'
 import api from '../../services/apiService'
 import { toXsltError } from '../../services/xsltErrors'
+import AiDiffView from './AiDiffView'
 
 interface Props {
   /** Refactor edilecek orijinal seçim. */
@@ -22,7 +20,6 @@ interface Props {
 export default function AiRefactorDialog({
   originalSelection, fullXslt, initialGoal, onAccept, onClose,
 }: Props) {
-  const editorTheme = useUiPrefsStore(s => s.editorTheme)
   const [goal, setGoal] = useState(initialGoal ?? 'Daha okunabilir ve doğru hâle getir.')
   const [output, setOutput] = useState('')
   const [streaming, setStreaming] = useState(false)
@@ -58,6 +55,7 @@ export default function AiRefactorDialog({
         goal,
       }, (chunk: AiChunk) => {
         if (chunk.type === 'delta' && chunk.text) setOutput(prev => prev + chunk.text)
+        else if (chunk.type === 'text') setOutput(chunk.text ?? '')
         else if (chunk.type === 'error') setError(chunk.message ?? 'Bilinmeyen hata.')
       }, ac.signal)
     } catch (e) {
@@ -154,22 +152,7 @@ export default function AiRefactorDialog({
             </div>
           )}
           {!error && (
-            <DiffEditor
-              height="100%"
-              language="xml"
-              beforeMount={defineMonacoThemes}
-                theme={monacoThemeId(editorTheme)}
-              original={originalSelection}
-              modified={refactored || (streaming ? '' : output)}
-              options={{
-                readOnly: true,
-                renderSideBySide: true,
-                minimap: { enabled: false },
-                fontSize: 13,
-                originalEditable: false,
-                scrollBeyondLastLine: false,
-              }}
-            />
+            <AiDiffView original={originalSelection} modified={refactored || (streaming ? '' : output)} />
           )}
         </div>
 

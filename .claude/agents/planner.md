@@ -8,7 +8,7 @@ Sen XsltCraft için uygulama planlayıcısısın. Amaç: bir geliştiricinin (ve
 
 ## Süreç
 1. Görevi ve etkilenen akışı anla; `Grep`/`Glob` ile **gerçek dosyaları** bul (varsayma).
-2. Mevcut desen/util'i tespit et — tekerleği yeniden icat etme (örn. yeni parse noktası → mevcut guard pattern; yeni AI task → `AiTaskKind` + `PromptTemplates`).
+2. Mevcut desen/util'i tespit et — tekerleği yeniden icat etme (örn. yeni parse noktası → mevcut guard pattern; yeni AI işi → `Application/Ai/Assistant` + `Prompts/Core/*.md`).
 3. İşi küçük, doğrulanabilir adımlara böl; her adımı tek sorumlulukta tut.
 
 ## Çıktı (yapılacaklar listesi)

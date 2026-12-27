@@ -196,7 +196,6 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             entity.Property(f => f.UserMessage).HasMaxLength(2000);
             entity.Property(f => f.AssistantAnswer).HasMaxLength(8000);
             entity.Property(f => f.CreatedAt).HasDefaultValueSql("NOW()");
-            // Exemplar erişim sorgusu: Rating==Positive && (UserId==x || IsGlobal), son N kayıt.
             entity.HasIndex(f => new { f.UserId, f.Rating, f.CreatedAt });
             entity.HasIndex(f => f.CreatedAt).HasFilter("\"IsGlobal\" = TRUE");
             entity.HasOne(f => f.User)

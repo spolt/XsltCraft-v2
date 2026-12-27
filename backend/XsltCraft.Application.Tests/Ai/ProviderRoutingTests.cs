@@ -1,22 +1,17 @@
-using XsltCraft.Application.Ai;
+using XsltCraft.Application.Ai.Chat;
 
 namespace XsltCraft.Application.Tests.Ai;
 
 public class ProviderRoutingTests
 {
     [Theory]
-    [InlineData("gemini", AiTaskKind.Assistant, 0, "gemini")]
-    [InlineData("ollama", AiTaskKind.Assistant, 999_999, "ollama")]          // açık tercih büyük XSLT'yi ezer
-    [InlineData("auto", AiTaskKind.Assistant, 100, "ollama")]
-    [InlineData("auto", AiTaskKind.Assistant, 64_001, "gemini")]             // büyük XSLT → Gemini
-    [InlineData("auto", AiTaskKind.RefactorSelection, 64_001, "ollama")]     // kural yalnız assistant
-    [InlineData("bilinmeyen", AiTaskKind.Assistant, 64_001, "gemini")]       // bilinmeyen = auto
-    public void Resolve_TextRouting(string preferred, AiTaskKind task, int xsltLength, string expected)
-        => Assert.Equal(expected, ProviderRouting.Resolve(preferred, task, xsltLength, 64_000));
-
-    [Fact]
-    public void Resolve_ThresholdZero_DisablesLargeXsltRule()
-        => Assert.Equal("ollama", ProviderRouting.Resolve("auto", AiTaskKind.Assistant, 1_000_000, 0));
+    [InlineData("auto", "gemini,ollama")]
+    [InlineData("gemini", "gemini,ollama")]
+    [InlineData("bilinmeyen", "gemini,ollama")]
+    [InlineData(null, "gemini,ollama")]
+    [InlineData("ollama", "ollama,gemini")]
+    public void Order_FollowsPreference(string? preferred, string expected)
+        => Assert.Equal(expected, string.Join(',', ProviderRouting.Order(preferred)));
 
     [Theory]
     // auto / gemini / bilinmeyen: Gemini önce, yerel vision yedek

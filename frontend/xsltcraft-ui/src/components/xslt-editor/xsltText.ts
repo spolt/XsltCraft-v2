@@ -1,4 +1,5 @@
 import xmlFormatter from 'xml-formatter'
+import type { AiQuestion } from '../ai/AiAssistantPanel'
 import type { ProblemItem } from './ProblemsPanel'
 
 /** Kaydedilmemiş XSLT varken sayfadan ayrılma sorusu. */
@@ -56,38 +57,35 @@ export function formatXmlForDisplay(xml: string): string {
   }
 }
 
-// Hata satırının çevresindeki pencereyi SATIR NUMARALARIYLA çıkarır. Modeller ham metinde
-// "836. satır"ı sayarak bulamaz; hatalı bölgeyi numaralı ve etiketli vererek AI'nın doğru
-// yeri görmesini garanti eder — bağlam özetleme/kırpma ne yaparsa yapsın bu blok korunur.
-export function buildErrorRegion(content: string, errorLine: number, radius = 18): string {
-  const lines = content.split('\n')
-  const start = Math.max(1, errorLine - radius)
-  const end = Math.min(lines.length, errorLine + radius)
-  const width = String(end).length
-  const out: string[] = []
-  for (let ln = start; ln <= end; ln++) {
-    const marker = ln === errorLine ? '>>' : '  '
-    out.push(`${marker} ${String(ln).padStart(width, ' ')} | ${lines[ln - 1] ?? ''}`)
-  }
-  return out.join('\n')
+/** Hata konumunun iki yanından alınan XML miktarı (karakter). */
+const XML_BEFORE = 1_200
+const XML_AFTER = 800
+
+function xmlAround(xml: string, line: number, column: number | null): string {
+  const at = xml.split('\n', line - 1).reduce((sum, l) => sum + l.length + 1, (column ?? 1) - 1)
+  return xml.slice(Math.max(0, at - XML_BEFORE), at + XML_AFTER)
+}
+
+/** Kural mesajındaki gerçek belge değerleri (VKN, fatura no, tutar) soruya yazılmaz; elle yazılan soru gibi maskelenmeden giderdi. */
+function withoutValues(message: string): string {
+  return message.replace(/'[^']*\d[^']*'/g, "'…'").replace(/\d[\d.,]{3,}/g, '…')
 }
 
 /**
- * Problem için AI'ya sorulacak metin. XML bildirimi eksikse şablonu yeniden yazdırmayan kısa yanıt istenir; satırı
- * bilinen hatada çevresi numaralı olarak gömülür (bağlamdaki dosya kırpılmış olsa da model asıl hatalı kodu görür).
+ * Problem için AI'ya sorulacak soru. Şablondaki yeri asistan satır numarasından bulur; XML sorununda hatanın çevresi
+ * seçim olarak eklenir (değerleri sunucu maskeler) ve satır yazılmaz: asistan satırı şablonda arardı.
  */
-export function aiPromptForProblem(problem: ProblemItem, xslt: string, xml: string | null): string {
-  if (problem.ruleId === 'XML_DECL_MISSING') {
-    return `XSLT'nin ilk satırında XML bildirimi (\`${XML_DECL_FIX}\`) eksik. ` +
-      'Çok kısa açıkla (1-2 cümle) ve yalnızca eklenecek satırı, ardından dosyanın ilk 3-4 satırını içeren küçük bir kod bloğu göster. ' +
-      'Tüm şablonu tekrar yazma.'
+export function aiQuestionForProblem(problem: ProblemItem, xml: string | null): AiQuestion {
+  if (problem.ruleId === 'XML_DECL_MISSING') return { text: `Şablonun ilk satırına \`${XML_DECL_FIX}\` bildirimini ekle.` }
+  const message = `${problem.ruleName ?? 'Hata'}: ${problem.message}`
+  if (problem.source === 'xslt') {
+    const at = problem.line == null ? '' : ` (satır ${problem.line}${problem.column ? `:${problem.column}` : ''})`
+    return { text: `${message}${at}\n\nŞablondaki bu hatayı düzelt.` }
   }
-  const message = `${problem.ruleName ?? 'Hata'}: ${problem.message}` +
-    (problem.line != null ? ` (satır ${problem.line}${problem.column ? `:${problem.column}` : ''})` : '')
-  const source = problem.source === 'xslt' ? xslt : (xml ?? '')
-  if (problem.line == null || !source) return message
-  return `${message}\n\nHatanın bulunduğu bölge (">>" ile işaretli satır sorunlu; numaralar dosyadaki gerçek satırlardır):\n` +
-    '```xml\n' + buildErrorRegion(source, problem.line) + '\n```'
+  return {
+    text: `Belgenin XML'inde şu sorun var: ${withoutValues(message)}\n\nNe anlama geliyor ve nasıl giderilir?`,
+    xmlSelection: xml && problem.line != null ? xmlAround(xml, problem.line, problem.column ?? null) : undefined,
+  }
 }
 
 /**
