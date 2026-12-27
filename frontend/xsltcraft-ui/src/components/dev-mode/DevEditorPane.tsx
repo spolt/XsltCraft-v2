@@ -3,7 +3,7 @@ import XsltEditor, { type EditorFns } from '../Xslteditor'
 import FloatingPreviewWindow from '../xslt-editor/FloatingPreviewWindow'
 import ProblemsPanel from '../xslt-editor/ProblemsPanel'
 import XsltEditorToolbar from '../xslt-editor/XsltEditorToolbar'
-import { aiPromptForProblem } from '../xslt-editor/xsltText'
+import { aiQuestionForProblem } from '../xslt-editor/xsltText'
 import type { DevModeAi } from '../../hooks/useDevModeAi'
 import type { EditorMaximize } from '../../hooks/useEditorMaximize'
 import type { RawPreview } from '../../hooks/useRawPreview'
@@ -136,7 +136,7 @@ export default function DevEditorPane({
           ublTrError={diag.ublTrError}
           onLocateXslt={(line, column) => fnsRef.current?.revealLine(line, column ?? undefined)}
           onLocateXml={xmlDock.locateLine}
-          onAskAi={(problem) => { max.exit(); ai.ask(aiPromptForProblem(problem, xslt, xml)) }}
+          onAskAi={(problem) => { max.exit(); ai.ask(aiQuestionForProblem(problem, xml)) }}
           onClose={() => diag.setShowProblems(false)}
         />
       )}

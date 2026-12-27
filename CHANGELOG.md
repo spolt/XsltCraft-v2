@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-27
+
+### Changed
+- **AI asistan yeniden yapıldı** (ADR 010). Asistan açık şablonda istenen yeri artık sunucuda buluyor: iskelet, ilgili satırlar (gerçek satır numarasıyla) ve XML'in alan listesi modele gidiyor. Model yalnız değişen satırları yazıyor; sunucu bunları şablona yerleştirip derliyor, sorun varsa modele düzelttiriyor. Önceden büyük şablonlarda değişecek satırlar modele hiç ulaşmıyordu ve doğru cevap bile çoğu zaman uygulanamıyordu.
+- **Değişiklik kartı**: her öneri kaç yerde değişiklik olduğunu, derlenip derlenmediğini ve satırları gösterir; satıra tıklayınca editörde o yere gidilir. "Editöre uygula" ya da "Farkı gör". Öneri beklenirken şablon değiştiyse öneri yeni metne yerleştirilir, yeri kalmadıysa uygulanmaz.
+- **Taşıma ve yer değiştirme**: "Miktar ve birim fiyat kolonlarının yerini değiştir", "Notlar toplamların üstüne gelsin" gibi isteklerde bölüm aynen taşınır; koşulu ve değerleri korunur.
+- **Modeller**: Gemini `gemini-3.5-flash-lite` (düzeltme turunda `gemini-helium`), yerel model `qwen3.5:9b`. Otomatik tercihte artık önce Gemini denenir, yerel model yedektir; geçiş kullanıcıya bildirilir. `gemini-2.5-flash` 1 Aralık 2026'da kapandı.
+- **"Farklı yaklaşım dene"** güçlü modeli kullanır. Model geçici hata verirse istek bir kez kendiliğinden yinelenir.
+- **Admin → AI Geri Bildirimleri**: oylar listelenmeye devam eder; cevapların prompt'a örnek olarak eklenmesi ("global yap") kaldırıldı.
+
+### Added
+- AI sorularında XML değerleri maskelenerek gönderilir; modele yalnız alan yolları ve değerin biçimi gider.
+- **Karekod korunur**: "ETTN satırını kaldır" gibi istekler karekodun gizli verisine dokunmaz. Onu değiştirmek için istekte karekodu yazmak gerekir.
+- Derlenen ama yanlış sonuç verebilecek öneriler (kayan kolon, başka bir koşulun içine eklenen yazı, istenmeden eklenen betik) kartta uyarıyla gösterilir.
+
+### Fixed
+- Model cevap üretemediğinde (kota dolu, sunucu kapalı) günlük AI soru hakkı artık harcanmaz.
+- XSLT editöründe AI hakkı dolunca açılan "Pro'ya Geç", kaydedilmemiş değişiklik varsa önce sorar.
+- AI cevabı beklenirken sayfadan çıkılırsa istek iptal edilir.
+
+### Removed
+- Şu ayarlar artık okunmuyor: `Ai:LargeXsltGeminiThresholdChars`; `Ai:Ollama` ve `Ai:Gemini` altındaki `RawXsltThresholdChars`, `MaxXsltChars`, `MaxXmlChars`; `Ai:Ollama:NumKeep` ve `Ai:Ollama:Vision*` (`VisionModel` hariç).
+
+### Upgrade notes
+- Sunucudaki `appsettings.*.json` ya da ortam değişkenlerinde `Ai` altında yazılı eski değerler (`Model`, `NumCtx`, `MaxTokens`, süreler) yeni varsayılanları ezer. En kolayı `Ai:Gemini` altında yalnız `Enabled` ve `ApiKey`, `Ai:Ollama` altında yalnız `BaseUrl` (kullanılıyorsa `VisionModel`) bırakmaktır.
+- Yerel model için Ollama 0.40 veya üstü ve `ollama pull qwen3.5:9b` gerekir (~8 GB ekran belleği). Ekran kartı olmayan sunucuda yalnız Gemini kullanın.
+- Veritabanı değişikliği yoktur.
+
 ## [2.1.5] - 2026-11-21
 
 ### Added

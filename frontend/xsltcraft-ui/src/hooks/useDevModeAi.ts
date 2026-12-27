@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AiPrompt } from '../components/ai/AiAssistantPanel'
+import type { AiPrompt, AiQuestion } from '../components/ai/AiAssistantPanel'
 import { replaceSelectionText } from '../components/xslt-editor/xsltText'
 import { useAiStore } from '../store/aiStore'
 import { useThemeDraftStore } from '../store/themeDraftStore'
@@ -36,8 +36,8 @@ export function useDevModeAi() {
 
   const showPreview = useCallback(() => setSelectedPane('preview'), [])
 
-  const ask = useCallback((text: string) => {
-    setPrompt({ nonce: ++nonceRef.current, text })
+  const ask = useCallback((question: AiQuestion) => {
+    setPrompt({ nonce: ++nonceRef.current, ...question })
     open()
   }, [open])
 

@@ -7,8 +7,9 @@ public class AiUsageAccountingTests
     private const int Cost = 1000;
 
     [Theory]
-    // metin-only: her istek sayılır (mevcut davranış), çıktı yoksa token 0
-    [InlineData(0, 0, false, true, 0)]
+    // metin-only: cevap üretilemediyse hak yanmaz; istemci iptali yine sayılır
+    [InlineData(0, 0, false, false, 0)]
+    [InlineData(0, 0, true, true, 0)]
     [InlineData(0, 400, false, true, 101)]
     // görselli + çıktı: sayılır, görsel maliyeti eklenir
     [InlineData(2, 400, false, true, 101 + 2 * Cost)]

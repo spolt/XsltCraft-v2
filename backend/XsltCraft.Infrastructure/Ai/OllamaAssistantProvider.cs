@@ -1,6 +1,6 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -8,185 +8,18 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using XsltCraft.Application.Ai;
+using XsltCraft.Application.Ai.Chat;
 
 namespace XsltCraft.Infrastructure.Ai;
 
-public class OllamaAssistantProvider : IAiAssistantProvider
+/// <summary>
+/// Yerel model (Ollama <c>/api/chat</c>, NDJSON). Ollama yanıt başlıklarını ilk token'la birlikte gönderir; bu yüzden
+/// bağlantı süresi TCP'ye (<c>SocketsHttpHandler.ConnectTimeout</c>), ilk token süresi başlık + ilk satıra uygulanır.
+/// </summary>
+public class OllamaAssistantProvider(IHttpClientFactory httpClientFactory, IOptions<AiOptions> options, ILogger<OllamaAssistantProvider> logger)
+    : IAiAssistantProvider
 {
-    public string Name => "ollama";
-    public bool SupportsVision => !string.IsNullOrWhiteSpace(_options.Ollama.VisionModel);
-
-    private readonly IHttpClientFactory _httpClientFactory;
-    private readonly AiOptions _options;
-    private readonly ILogger<OllamaAssistantProvider> _logger;
-
-    public OllamaAssistantProvider(
-        IHttpClientFactory httpClientFactory,
-        IOptions<AiOptions> options,
-        ILogger<OllamaAssistantProvider> logger)
-    {
-        _httpClientFactory = httpClientFactory;
-        _options = options.Value;
-        _logger = logger;
-    }
-
-    public async IAsyncEnumerable<AiChunk> StreamAsync(
-        AiRequest req,
-        string prompt,
-        [EnumeratorCancellation] CancellationToken ct)
-    {
-        var ollama = _options.Ollama;
-        var client = _httpClientFactory.CreateClient("ollama");
-
-        var payload = BuildPayload(req, prompt, ollama);
-        var model = payload.Model; // metin ya da vision modeli — hata/done mesajlarında doğru adı raporla
-        var firstTokenTimeout = IsVisionRequest(req) ? ollama.VisionFirstTokenTimeoutSeconds : ollama.FirstTokenTimeoutSeconds;
-
-        using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        connectCts.CancelAfter(TimeSpan.FromSeconds(ollama.ConnectTimeoutSeconds));
-
-        HttpResponseMessage response;
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/chat")
-            {
-                Content = JsonContent.Create(payload, options: JsonOptions),
-            };
-            response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, connectCts.Token);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            throw new AiProviderTimeoutException("ollama_connect_timeout", "Ollama'ya bağlanılamadı (connect timeout).");
-        }
-        catch (HttpRequestException ex)
-        {
-            throw new AiProviderUnavailableException("ollama_unavailable", $"Ollama erişilemez: {ex.Message}", ex);
-        }
-
-        if (!response.IsSuccessStatusCode)
-        {
-            var body = await SafeReadAsync(response, ct);
-            response.Dispose();
-            if ((int)response.StatusCode == 404 || body.Contains("not found", StringComparison.OrdinalIgnoreCase))
-                throw new AiProviderUnavailableException("ollama_model_not_found", $"Ollama model '{model}' bulunamadı.");
-            throw new AiProviderUnavailableException("ollama_http_error", $"Ollama HTTP {(int)response.StatusCode}: {body}");
-        }
-
-        await using var stream = await response.Content.ReadAsStreamAsync(ct);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-
-        using var firstTokenCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        firstTokenCts.CancelAfter(TimeSpan.FromSeconds(firstTokenTimeout));
-
-        bool firstTokenReceived = false;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-
-        while (true)
-        {
-            string? line;
-            try
-            {
-                var readTask = reader.ReadLineAsync(firstTokenReceived ? ct : firstTokenCts.Token).AsTask();
-                line = await readTask;
-            }
-            catch (OperationCanceledException) when (!firstTokenReceived && !ct.IsCancellationRequested)
-            {
-                response.Dispose();
-                throw new AiProviderTimeoutException("ollama_first_token_timeout",
-                    $"Ollama ilk token {firstTokenTimeout} sn içinde gelmedi.");
-            }
-
-            if (line is null) break;
-            if (string.IsNullOrWhiteSpace(line)) continue;
-
-            OllamaChatResponse? parsed;
-            try
-            {
-                parsed = JsonSerializer.Deserialize<OllamaChatResponse>(line, JsonOptions);
-            }
-            catch (JsonException ex)
-            {
-                _logger.LogWarning(ex, "Ollama satırı parse edilemedi: {Line}", line);
-                continue;
-            }
-            if (parsed is null) continue;
-
-            if (!string.IsNullOrEmpty(parsed.Message?.Content))
-            {
-                firstTokenReceived = true;
-                yield return new AiChunk { Type = "delta", Text = parsed.Message.Content };
-            }
-
-            if (parsed.Done)
-            {
-                yield return new AiChunk
-                {
-                    Type = "done",
-                    Provider = Name,
-                    Model = model,
-                    Ms = sw.ElapsedMilliseconds,
-                };
-                yield break;
-            }
-        }
-
-        response.Dispose();
-    }
-
-    private static bool IsVisionRequest(AiRequest req) => req.Task == AiTaskKind.Assistant && req.HasImages;
-
-    /// <summary>
-    /// İstek gövdesini kurar (saf; ağ yok) — payload testleri için ayrı. Görselli istek ayrı vision
-    /// modeline, kendi bağlam bütçesi/num_ctx/keep_alive değerleriyle gider; metin sohbeti etkilenmez.
-    /// </summary>
-    internal static OllamaChatRequest BuildPayload(AiRequest req, string prompt, OllamaOptions ollama)
-    {
-        var vision = IsVisionRequest(req);
-
-        List<OllamaMessage> messages;
-        if (req.Task == AiTaskKind.Assistant)
-        {
-            // Küçük pencere (NumCtx) → özetlenmiş XSLT bütçesi; vision'da görsel token'ları için daha da küçük.
-            var providerMessages = PromptTemplates.BuildAssistant(req, vision ? ollama.VisionContextBudget : ollama.ContextBudget);
-            messages = providerMessages
-                .Where(m => m.Role != "system")
-                .Select(m => new OllamaMessage
-                {
-                    Role = m.Role,
-                    Content = m.Content,
-                    Images = m.Images is { Count: > 0 } ? m.Images.Select(i => i.Base64).ToList() : null,
-                })
-                .ToList();
-            // Ollama'da system mesajı ayrı bir role olarak desteklenir
-            var systemMsg = providerMessages.FirstOrDefault(m => m.Role == "system");
-            if (systemMsg != null)
-                messages.Insert(0, new OllamaMessage { Role = "system", Content = systemMsg.Content });
-        }
-        else
-        {
-            messages = [new OllamaMessage { Role = "user", Content = prompt }];
-        }
-
-        return new OllamaChatRequest
-        {
-            Model = vision ? ollama.VisionModel : ollama.Model,
-            Stream = true,
-            Messages = messages,
-            KeepAlive = vision ? ollama.VisionKeepAlive : ollama.KeepAlive,
-            Options = new OllamaChatOptions
-            {
-                NumPredict = ollama.MaxTokens,
-                NumCtx = vision ? ollama.VisionNumCtx : ollama.NumCtx,
-                NumKeep = ollama.NumKeep,
-            },
-        };
-    }
-
-    private static async Task<string> SafeReadAsync(HttpResponseMessage r, CancellationToken ct)
-    {
-        try { return await r.Content.ReadAsStringAsync(ct); }
-        catch { return string.Empty; }
-    }
+    private readonly OllamaOptions _options = options.Value.Ollama;
 
     internal static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -194,52 +27,110 @@ public class OllamaAssistantProvider : IAiAssistantProvider
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    public string Name => "ollama";
+    public string DisplayName => "Yerel model";
+    public bool IsConfigured => !string.IsNullOrWhiteSpace(_options.BaseUrl) && !string.IsNullOrWhiteSpace(_options.Model);
+    public bool SupportsVision => IsConfigured && !string.IsNullOrWhiteSpace(_options.VisionModel);
+    public bool Supports(AiModelTier tier) => tier == AiModelTier.Standard;
+
+    public async IAsyncEnumerable<AiReplyPart> StreamAsync(
+        IReadOnlyList<AiChatMessage> messages, AiModelTier tier, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var payload = BuildPayload(messages, _options);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/chat") { Content = JsonContent.Create(payload, options: JsonOptions) };
+        var source = new AiReplySource(Name, DisplayName, TimeSpan.FromSeconds(_options.FirstTokenTimeoutSeconds), (status, body) => Describe(status, body, payload.Model));
+
+        var any = false;
+        await foreach (var line in AiReplyLines.ReadAsync(httpClientFactory.CreateClient("ollama"), request, source, logger, ct))
+        {
+            if (Parse(line) is not { } chunk) continue;
+            if (chunk.Error is { Length: > 0 } error)
+            {
+                logger.LogWarning("Ollama akış hatası: {Error}", error.Length <= 500 ? error : error[..500]);
+                throw new AiProviderException("ollama_error", "Yerel model cevap üretemedi.");
+            }
+            if (chunk.Message?.Content is { Length: > 0 } text)
+            {
+                any = true;
+                yield return new AiReplyPart(text);
+            }
+            if (!chunk.Done) continue;
+            yield return new AiReplyPart(string.Empty, new AiReplyEnd(payload.Model, chunk.DoneReason == "length", chunk.PromptEvalCount, chunk.EvalCount));
+            yield break;
+        }
+        throw new AiProviderException("ollama_stalled", any ? "Yerel model cevabı yarıda kesildi." : "Yerel model boş cevap verdi.", transient: true);
+    }
+
+    private OllamaChunk? Parse(string line)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<OllamaChunk>(line, JsonOptions);
+        }
+        catch (JsonException ex)
+        {
+            logger.LogWarning(ex, "Ollama satırı okunamadı.");
+            return null;
+        }
+    }
+
+    private static AiProviderException Describe(HttpStatusCode status, string body, string model) =>
+        status == HttpStatusCode.NotFound || body.Contains("not found", StringComparison.OrdinalIgnoreCase)
+            ? new("ollama_model_not_found", $"Yerel model yüklü değil ({model}).")
+            : new("ollama_http_error", "Yerel model şu an cevap veremiyor.");
+
+    /// <summary>İstek gövdesini kurar (saf; ağ yok) — payload testleri için ayrı.</summary>
+    internal static OllamaChatRequest BuildPayload(IReadOnlyList<AiChatMessage> messages, OllamaOptions options) => new()
+    {
+        Model = messages.Any(m => m.Images is { Count: > 0 }) ? options.VisionModel : options.Model,
+        Stream = true,
+        // Düşünme kapalı: yerelde dakikalar sürüyor, düzenleme bloklarının doğruluğunu artırmıyor.
+        Think = false,
+        KeepAlive = options.KeepAlive,
+        Messages =
+        [
+            .. messages.Select(m => new OllamaMessage
+            {
+                Role = m.Role switch { AiChatRole.System => "system", AiChatRole.Assistant => "assistant", _ => "user" },
+                Content = m.Content,
+                Images = m.Images is { Count: > 0 } images ? [.. images.Select(i => i.Base64)] : null,
+            }),
+        ],
+        Options = new OllamaChatOptions { NumPredict = options.MaxTokens, NumCtx = options.NumCtx, Temperature = 0.1 },
+    };
+
     internal sealed class OllamaChatRequest
     {
-        public string Model { get; set; } = "";
+        public string Model { get; set; } = string.Empty;
         public bool Stream { get; set; }
-        public List<OllamaMessage> Messages { get; set; } = new();
-        public OllamaChatOptions? Options { get; set; }
-
-        /// <summary>Modelin RAM'de tutulma süresi (örn. "30m"). Cold-start'ı eler.</summary>
-        [JsonPropertyName("keep_alive")]
+        public bool Think { get; set; }
         public string? KeepAlive { get; set; }
+        public List<OllamaMessage> Messages { get; set; } = [];
+        public OllamaChatOptions? Options { get; set; }
     }
 
     internal sealed class OllamaMessage
     {
-        public string Role { get; set; } = "";
-        public string Content { get; set; } = "";
-        /// <summary>Base64 görseller (data: öneki yok). Yalnız vision modeline giden son user mesajında dolu.</summary>
+        public string Role { get; set; } = string.Empty;
+        public string Content { get; set; } = string.Empty;
+        /// <summary>Base64 görseller (data: öneki yok).</summary>
         public List<string>? Images { get; set; }
     }
 
     internal sealed class OllamaChatOptions
     {
-        [JsonPropertyName("num_predict")]
         public int NumPredict { get; set; }
-        [JsonPropertyName("num_ctx")]
         public int NumCtx { get; set; }
-        /// <summary>Context overflow olduğunda promptun başından korunacak token sayısı.</summary>
-        [JsonPropertyName("num_keep")]
-        public int NumKeep { get; set; }
+        public double Temperature { get; set; }
     }
 
-    private sealed class OllamaChatResponse
+    private sealed class OllamaChunk
     {
         public OllamaMessage? Message { get; set; }
         public bool Done { get; set; }
+        public string? DoneReason { get; set; }
+        public string? Error { get; set; }
+        public int PromptEvalCount { get; set; }
+        public int EvalCount { get; set; }
     }
-}
-
-public class AiProviderTimeoutException : Exception
-{
-    public string Code { get; }
-    public AiProviderTimeoutException(string code, string message) : base(message) => Code = code;
-}
-
-public class AiProviderUnavailableException : Exception
-{
-    public string Code { get; }
-    public AiProviderUnavailableException(string code, string message, Exception? inner = null) : base(message, inner) => Code = code;
 }

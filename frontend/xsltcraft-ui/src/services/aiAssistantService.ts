@@ -8,9 +8,26 @@ export type AiTaskKind =
   | 'refactor-selection'
   | 'assistant'
 
+/** Cevabın dayandığı şablon satırları (uçlar dahil). */
+export interface AiContextLines { start: number; end: number; label: string }
+
+/** Gönderilen şablonda `start` konumundaki `oldText`in yerine geçecek metin. */
+export interface AiEdit { start: number; startLine: number; endLine: number; oldText: string; newText: string }
+
+/** Değişikliğin uygulanmış hâli derlendi mi; `skipped`: motor meşguldü, denetlenemedi. */
+export type AiEditCheck = 'compiled' | 'failed' | 'skipped'
+
+/**
+ * Akış satırı: `delta` metne eklenir, `text` metnin yerine geçer (düzeltme turu), `status` geçici ilerleme yazısı,
+ * `notice` kalıcı kısa bilgi, `context` incelenen satırlar, `edits` uygulanabilir değişiklik.
+ */
 export interface AiChunk {
-  type: 'delta' | 'done' | 'error'
+  type: 'delta' | 'text' | 'status' | 'notice' | 'context' | 'edits' | 'done' | 'error'
   text?: string
+  lines?: AiContextLines[]
+  edits?: AiEdit[]
+  verified?: AiEditCheck
+  warnings?: string[]
   provider?: string
   model?: string
   ms?: number
@@ -38,6 +55,10 @@ export interface AssistantMessage {
   content: string
   /** Bu geçmiş mesaja eklenmiş görsel sayısı — görseller yeniden gönderilmez, yalnız varlığı bildirilir. */
   imageCount?: number
+  /** Asistan mesajındaki değişikliğin şablondaki güncel satırları. */
+  lines?: number[]
+  /** Kullanıcı o değişikliği uyguladı mı. */
+  applied?: boolean
 }
 
 /** Ekran görüntüsü: base64 (data: öneki yok). Yalnız mevcut turda gönderilir. */
@@ -47,13 +68,15 @@ export interface AssistantBody {
   xslt: string
   xml: string | null
   xmlSelection?: string
-  /** XSLT editöründe seçili metin — varsa o template tam bağlam olarak gönderilir. */
+  /** XSLT editöründe seçili metin; "bunu", "burası" onu gösterir. */
   xsltSelection?: string
-  /** XSLT editöründe imlecin satırı (1-tabanlı) — bakılan template alaka skorunda öne çıkar. */
+  /** XSLT editöründe imlecin satırı (1 tabanlı). */
   xsltCursorLine?: number
   history: AssistantMessage[]
   message: string
   images?: AssistantImage[]
+  /** Önceki cevap beğenilmedi: güçlü modelle, farklı yaklaşımla denenir. */
+  retry?: boolean
 }
 
 type Body = RefactorSelectionBody | AssistantBody
@@ -147,7 +170,7 @@ export async function updateAiFeedback(
   await api.put(`/api/ai/feedback/${id}`, body)
 }
 
-// ── Admin — geri bildirim havuzu ─────────────────────────────────────────────
+// ── Admin — geri bildirimler ─────────────────────────────────────────────────
 
 export interface AdminAiFeedbackItem {
   id: string
@@ -158,7 +181,6 @@ export interface AdminAiFeedbackItem {
   userMessage: string
   assistantAnswer: string
   applied: boolean
-  isGlobal: boolean
   createdAt: string
 }
 
@@ -175,10 +197,6 @@ export async function getAdminAiFeedback(params: {
 }): Promise<AdminAiFeedbackPage> {
   const { data } = await api.get<AdminAiFeedbackPage>('/api/admin/ai-feedback', { params })
   return data
-}
-
-export async function setAiFeedbackGlobal(id: string, isGlobal: boolean): Promise<void> {
-  await api.put(`/api/admin/ai-feedback/${id}/global`, { isGlobal })
 }
 
 export async function deleteAiFeedback(id: string): Promise<void> {

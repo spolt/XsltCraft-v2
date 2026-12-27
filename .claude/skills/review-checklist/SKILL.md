@@ -42,7 +42,7 @@ description: XsltCraft kod inceleme checklist'i — bug, SOLID/mimari ihlali, ok
 - [ ] NDJSON streaming `PipeWriter` + `FlushAsync` ile; buffer/`MemoryStream` ile boğulmuyor.
 
 ## 6. Duplicate logic
-- [ ] Yeni yardımcı yazmadan önce `Grep` ile mevcut util/servis ara (örn. `XmlEscape`, `XsltSafety`, `PatternSelector`).
+- [ ] Yeni yardımcı yazmadan önce `Grep` ile mevcut util/servis ara (örn. `XmlEscape`, `XsltSafety`, `TurkishText`).
 - [ ] Kopyala-yapıştır mantık tek yere toplanmış.
 
 ## Çıktı formatı

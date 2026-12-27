@@ -1,23 +1,15 @@
 import { useEffect, useState, useCallback } from 'react'
-import { Check, ChevronDown, Globe, Loader2, Search, ThumbsDown, ThumbsUp, Trash2 } from 'lucide-react'
+import { Check, ChevronDown, Loader2, Search, ThumbsDown, ThumbsUp, Trash2 } from 'lucide-react'
 import {
   getAdminAiFeedback,
-  setAiFeedbackGlobal,
   deleteAiFeedback,
   type AdminAiFeedbackItem,
 } from '../../services/aiAssistantService'
 import PageHeader from '../../components/ui/PageHeader'
 import { fnStyle } from '../../theme/uiThemes'
-import { AdminPage, Banner, BTN_DANGER_SOFT, BTN_SECONDARY, INPUT, Pill } from '../../components/admin/adminUi'
+import { AdminPage, Banner, BTN_DANGER_SOFT, INPUT, Pill } from '../../components/admin/adminUi'
 
 type RatingFilter = 'positive' | 'negative' | 'all'
-
-/** Görselli soru işareti (backend AiFeedbackMarkers.ImageAttached) — bu kayıtlar global yapılamaz. */
-const IMAGE_MARKER = '[ekran görüntüsü ekli]'
-const hasImage = (item: AdminAiFeedbackItem) => item.userMessage.includes(IMAGE_MARKER)
-
-const GLOBAL_ON =
-  'xc-focus inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-ui-soft-line bg-ui-soft px-3 text-[12.5px] font-semibold text-ui-ink transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50'
 
 const TABS: { key: RatingFilter; label: string }[] = [
   { key: 'positive', label: 'İşe yaradı' },
@@ -28,7 +20,7 @@ const TABS: { key: RatingFilter; label: string }[] = [
 export default function AdminAiFeedbackPage() {
   const [items, setItems] = useState<AdminAiFeedbackItem[]>([])
   const [total, setTotal] = useState(0)
-  const [rating, setRating] = useState<RatingFilter>('positive')
+  const [rating, setRating] = useState<RatingFilter>('all')
   const [q, setQ] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -55,18 +47,6 @@ export default function AdminAiFeedbackPage() {
     return () => clearTimeout(t)
   }, [load])
 
-  async function toggleGlobal(item: AdminAiFeedbackItem) {
-    setBusyId(item.id)
-    try {
-      await setAiFeedbackGlobal(item.id, !item.isGlobal)
-      setItems(prev => prev.map(i => (i.id === item.id ? { ...i, isGlobal: !i.isGlobal } : i)))
-    } catch {
-      setError('Terfi işlemi başarısız.')
-    } finally {
-      setBusyId(null)
-    }
-  }
-
   async function remove(id: string) {
     if (!confirm('Bu geri bildirim kalıcı olarak silinsin mi?')) return
     setBusyId(id)
@@ -84,19 +64,9 @@ export default function AdminAiFeedbackPage() {
   return (
     <AdminPage>
       <PageHeader
-        title="AI Geri Bildirim Havuzu"
-        description={
-          <>
-            Kaliteli pozitif örnekleri <strong className="font-semibold text-tx-2">global havuza</strong> terfi edin — global örnekler
-            tüm kullanıcıların prompt'una few-shot olarak eklenir.
-          </>
-        }
+        title="AI Geri Bildirimleri"
+        description="Kullanıcıların AI cevaplarına verdiği oylar. İşe yaramayan cevaplar, asistanın hangi isteklerde zorlandığını gösterir."
       />
-
-      <Banner tone="orange">
-        Global yapmadan önce içeriği kontrol edin: soru/cevap metni kişisel veri veya gerçek fatura bilgisi içermemeli.
-        Global örnekler diğer kullanıcıların modeline gönderilir.
-      </Banner>
 
       <div className="flex flex-wrap items-center gap-2">
         <label className="relative min-w-[220px] flex-[0_1_320px]">
@@ -141,7 +111,6 @@ export default function AdminAiFeedbackPage() {
             const open = expanded === item.id
             const positive = item.rating === 'Positive'
             const VoteIcon = positive ? ThumbsUp : ThumbsDown
-            const globalBlocked = !item.isGlobal && hasImage(item)
             const panelId = `fb-${item.id}`
             return (
               <article
@@ -177,22 +146,6 @@ export default function AdminAiFeedbackPage() {
                   </button>
                   <div className="flex flex-wrap items-center gap-2">
                     {item.applied && <Pill tone="green"><Check size={11} aria-hidden="true" />Uygulandı</Pill>}
-                    {item.isGlobal && <Pill tone="blue"><Globe size={11} aria-hidden="true" />Global</Pill>}
-                    {positive && (
-                      <button
-                        type="button"
-                        aria-pressed={item.isGlobal}
-                        onClick={() => toggleGlobal(item)}
-                        disabled={busyId === item.id || globalBlocked}
-                        title={globalBlocked
-                          ? 'Ekran görüntülü sorular global yapılamaz: cevap görseldeki kullanıcıya özel verileri içerebilir.'
-                          : undefined}
-                        className={item.isGlobal ? GLOBAL_ON : BTN_SECONDARY}
-                      >
-                        <Globe size={13} aria-hidden="true" />
-                        {item.isGlobal ? 'Global (kaldır)' : 'Global yap'}
-                      </button>
-                    )}
                     <button
                       type="button"
                       onClick={() => remove(item.id)}

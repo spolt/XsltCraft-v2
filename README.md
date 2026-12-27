@@ -45,10 +45,11 @@ XsltCraft is a web-based platform that lets you visually design XSLT print templ
 - **40+ business rules** — `UblTrBusinessRuleService` enforces UBL-TR 2.1 mandatory fields, monetary consistency, tax checks. Violations listed with line numbers.
 
 ### AI assistant *(optional, feature-flagged)*
-- **Chat panel** — UBL-TR–aware Turkish AI assistant docked to the editor; NDJSON streaming, cancel via `AbortController`, toast notifications.
+- **Chat panel** — ask in plain Turkish ("KDV oranı kolonunu kaldır", "iskonto neden görünmüyor?"). The server finds the matching lines in the open template, the model writes only the lines that change, and the edited template is compiled before you see the suggestion.
+- **Change card** — lists every changed line with its compile status; review the diff or apply with one click. Nothing is applied without your approval.
 - **Refactor dialog** — select an XSLT range, ask for a transformation, preview the diff, apply on approval.
-- **Provider orchestrator** — primary: Ollama (`qwen2.5-coder:3b`); optional cloud fallback: Gemini. Separate timeouts for connect / first-token; per-user rate limit and daily token budget.
-- **Prompt registry** — 8 UBL-TR pattern packs (`InvoiceNote`, `InvoiceLine`, `LegalMonetaryTotal`, `InvoiceHeader`, `SupplierPartyAddress`, `CustomerPartyAddress`, `SupplierPartyPerson`, `CustomerPartyPerson`) loaded from embedded markdown; trigger-based selection with Turkish character folding (max 4 patterns / request).
+- **Two providers, one flow** — Gemini (`gemini-3.5-flash-lite`, `gemini-helium` for corrections) and/or a local Ollama model (`qwen3.5:9b`); if the first one cannot answer, the other takes over and the user is told. Per-user rate limit and daily token budget.
+- **XML values stay private** — the model receives field paths with masked values, not the invoice data.
 - **Admin AI page** — `/admin/ai` toggles the feature flag, picks the active provider, shows provider health and per-user daily usage.
 
 ### Templates & sharing
@@ -68,11 +69,11 @@ XsltCraft is a web-based platform that lets you visually design XSLT print templ
 |-------|--------------|
 | Frontend | React 19, TypeScript 5.9, Vite 8, Zustand, TailwindCSS 4, @dnd-kit, React Router 7, Monaco Editor, lucide-react |
 | Backend | .NET 10, ASP.NET Core Web API, Clean Architecture (Api / Application / Domain / Infrastructure), Saxon-HE 12.10 (IKVM, izole worker; XSLT 2.0 / XPath 2.0) + .NET `XslCompiledTransform` |
-| AI | Ollama (`qwen2.5-coder:3b`) primary, Gemini cloud fallback; embedded markdown prompts; NDJSON streaming |
+| AI | Gemini (`gemini-3.5-flash-lite`) and/or Ollama (`qwen3.5:9b`); server-side retrieval, edit placement and compile check; NDJSON streaming |
 | Database | PostgreSQL 16, EF Core, Npgsql |
 | Storage | `IStorageService` abstraction — `LocalStorageService` (dev), `S3StorageService` / **MinIO** (prod, S3-compatible) |
 | Auth | JWT + refresh-token rotation, Google OAuth 2.0 |
-| Tests | xUnit 2.9, Verify.Xunit (golden snapshots); XSLT-generator + AI prompt-pipeline tests, plus non-blocking ECC eval cases (`Category=Eval`) |
+| Tests | xUnit 2.9, Verify.Xunit (golden snapshots); XSLT-generator + AI assistant tests, plus non-blocking ECC eval cases (`Category=Eval`) |
 | CI / CD | GitHub Actions (`ci.yml`, `release.yml`); production Docker stack (`docker-compose.prod.yml`, `nginx.conf`, `update.sh`) |
 
 ---
@@ -84,12 +85,12 @@ XsltCraft/
 ├── backend/
 │   └── XsltCraft.slnx
 │       ├── XsltCraft.Api               # ASP.NET Core Web API, controllers, rate limiting
-│       ├── XsltCraft.Application       # Services, XSLT generator (V1 + V2), AI prompt pipeline
-│       │   ├── Ai/                     # PromptRegistry, PatternSelector, AiMode, BuildMessages
-│       │   └── Prompts/                # Embedded markdown: Core/* + Patterns/*
+│       ├── XsltCraft.Application       # Services, XSLT generator (V1 + V2), AI assistant
+│       │   ├── Ai/                     # Source (index), Retrieval, Edits, Assistant (session), Chat, Vision
+│       │   └── Prompts/                # Embedded markdown: Core/{Assistant,Refactor,Vision}
 │       ├── XsltCraft.Application.Tests # xUnit + Verify golden snapshots
 │       ├── XsltCraft.Domain            # Entities (User, Template, FeatureFlag, UserAiUsage…)
-│       ├── XsltCraft.Infrastructure    # EF Core, storage, AI orchestrator, XSLT worker pool + in-process grid host
+│       ├── XsltCraft.Infrastructure    # EF Core, storage, AI providers, XSLT worker pool + in-process grid host
 │       ├── XsltCraft.Xslt.Saxon        # Saxon-HE 12.10 via IKVM (sandbox) — the only IKVM/Maven project
 │       ├── XsltCraft.XsltWorker        # Isolated XSLT worker process (+ .Contracts: IPC frames)
 │       └── *.Tests                     # Tests, Application/Infrastructure/Xslt.Saxon/XsltWorker test projects
@@ -118,7 +119,7 @@ XsltCraft/
 - [.NET 10 SDK](https://dotnet.microsoft.com/download)
 - [Node.js 20+](https://nodejs.org)
 - [Docker Desktop](https://www.docker.com/products/docker-desktop)
-- *(Optional)* [Ollama](https://ollama.ai) running `qwen2.5-coder:3b` for the AI assistant
+- *(Optional)* A Gemini API key and/or [Ollama](https://ollama.com) 0.40+ with `qwen3.5:9b` (~8 GB VRAM) for the AI assistant
 
 ### 1 — Start the database
 
@@ -167,18 +168,20 @@ dotnet user-secrets set "Admin:Password" "YourSecurePassword123"
 
 ### 5 — *(Optional)* Enable the AI assistant
 
+At least one provider is needed. For Gemini, set `Ai:Gemini:Enabled` to `true` and `Ai:Gemini:ApiKey` in `appsettings.Development.json` or user-secrets. For a local model:
+
 ```bash
-ollama pull qwen2.5-coder:3b
+ollama pull qwen3.5:9b   # Ollama 0.40+, ~8 GB VRAM
 ollama serve
 ```
 
-Then in `appsettings.Development.json` set the `Ai` section (Ollama base URL, model, `NumCtx: 8192`) and toggle the `Ai` feature flag from `/admin/ai`. Add a Gemini API key under `Ai:Gemini` for cloud fallback.
+Then switch the assistant on from `/admin/ai`. With the default `auto` preference Gemini answers first and the local model is the fallback; on a server without a GPU a local answer can take minutes.
 
 ### 6 — Run tests
 
 ```bash
 cd backend
-dotnet test                          # generator + prompt registry + pattern selector + golden snapshots
+dotnet test                          # generator + AI assistant + golden snapshots
 dotnet test --filter "Category=Eval" # ECC XSLT eval cases (regression harness)
 ```
 
@@ -195,10 +198,11 @@ Key settings in `appsettings.Development.json`:
 | `Google:ClientId` / `Google:ClientSecret` | Google OAuth (user-secrets) |
 | `Storage:Provider` | `"Local"` (dev) or `"S3"` / `"MinIO"` (prod) |
 | `Storage:LocalBasePath` | Base path for local file storage |
-| `Ai:Provider` | `"Ollama"` (primary) or `"Gemini"` (cloud fallback) |
-| `Ai:Ollama:BaseUrl` / `Ai:Ollama:Model` / `Ai:Ollama:NumCtx` | Ollama config (default `NumCtx: 8192`) |
-| `Ai:Gemini:ApiKey` / `Ai:Gemini:Model` | Gemini config |
-| `Ai:ConnectTimeout` / `Ai:FirstTokenTimeout` | Streaming timeouts |
+| `Ai:PreferredProvider` | `"auto"` / `"gemini"` (Gemini first) or `"ollama"` (local first); `/admin/ai` overrides it |
+| `Ai:Gemini:Enabled` / `Ai:Gemini:ApiKey` | Turns the cloud provider on |
+| `Ai:Gemini:Model` / `Ai:Gemini:StrongModel` | Everyday model and the one used for corrections (empty = off) |
+| `Ai:Ollama:BaseUrl` / `Ai:Ollama:Model` / `Ai:Ollama:NumCtx` | Local model (default `NumCtx: 16384`; empty `Model` = off) |
+| `Ai:*:ConnectTimeoutSeconds` / `Ai:*:FirstTokenTimeoutSeconds` | Per-provider timeouts |
 
 ---
 

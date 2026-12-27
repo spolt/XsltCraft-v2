@@ -1,6 +1,8 @@
 # AI Asistan — Uygulama Planı
 
 > XsltCraft v2 · Antigravity Handoff Dokümanı
+>
+> **Tarihsel doküman.** Güncel yapı: `docs/ecc/architecture/ai-system.md` ve ADR 010.
 
 ---
 

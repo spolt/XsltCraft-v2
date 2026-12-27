@@ -21,6 +21,8 @@ using XsltCraft.Application.XPath;
 using XsltCraft.Application.Xslt;
 
 using XsltCraft.Application.Ai;
+using XsltCraft.Application.Ai.Assistant;
+using XsltCraft.Application.Ai.Chat;
 using XsltCraft.Application.Ai.Vision;
 
 using XsltCraft.Infrastructure.Ai;
@@ -123,36 +125,34 @@ public static class ServiceCollectionExtensions
         var aiOptions = new AiOptions();
         configuration.GetSection(AiOptions.SectionName).Bind(aiOptions);
 
+        // Bağlantı süresi TCP'ye uygulanır; cevabın süresini sağlayıcı yönetir (HttpClient.Timeout sınırsız).
         services.AddHttpClient("ollama", client =>
         {
-            client.BaseAddress = new Uri(aiOptions.Ollama.BaseUrl);
+            client.BaseAddress = Uri.TryCreate(aiOptions.Ollama.BaseUrl, UriKind.Absolute, out var ollama) ? ollama : null;
             client.Timeout = Timeout.InfiniteTimeSpan;
-        });
-
-        services.AddScoped<OllamaAssistantProvider>();
-        services.AddScoped<IAiAssistantProvider>(sp => sp.GetRequiredService<OllamaAssistantProvider>());
+        }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(aiOptions.Ollama.ConnectTimeoutSeconds) });
+        services.AddScoped<IAiAssistantProvider, OllamaAssistantProvider>();
 
         if (aiOptions.Gemini.Enabled)
         {
-            services.AddHttpClient("gemini", client =>
-            {
-                client.Timeout = Timeout.InfiniteTimeSpan;
-            });
-            services.AddScoped<GeminiAssistantProvider>();
-            services.AddScoped<IAiAssistantProvider>(sp => sp.GetRequiredService<GeminiAssistantProvider>());
+            services.AddHttpClient("gemini", client => client.Timeout = Timeout.InfiniteTimeSpan)
+                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(aiOptions.Gemini.ConnectTimeoutSeconds) });
+            services.AddScoped<IAiAssistantProvider, GeminiAssistantProvider>();
         }
 
-        services.AddScoped<AiProviderOrchestrator>();
+        services.AddScoped<AiProviderRouter>();
+        services.AddScoped<IAiProviderRouter>(sp => sp.GetRequiredService<AiProviderRouter>());
+        services.AddScoped<IAssistantSession, AssistantSession>();
+        services.AddScoped<ISelectionRefactorer, SelectionRefactorer>();
         services.AddScoped<IAiFeatureFlagService, AiFeatureFlagService>();
         services.AddScoped<IAiProviderHealthService, AiProviderHealthService>();
         services.AddScoped<IAiFeedbackService, AiFeedbackService>();
-        services.AddScoped<IAiExemplarService, AiExemplarService>();
 
         // Vision (ekran görüntüsü): Application servisleri IOptions almaz → POCO factory ile.
         services.AddSingleton<IAiImageValidator>(sp =>
             new AiImageValidator(sp.GetRequiredService<IOptions<AiOptions>>().Value.Vision));
         services.AddSingleton<IAiVisionThrottle, AiVisionThrottle>();
-        services.AddScoped<IAiVisionAvailability, AiVisionRouter>();
+        services.AddScoped<IAiVisionAvailability>(sp => sp.GetRequiredService<AiProviderRouter>());
         services.AddScoped<IAiVisionGate>(sp => new AiVisionGate(
             sp.GetRequiredService<IAiVisionAvailability>(),
             sp.GetRequiredService<IEntitlementService>(),

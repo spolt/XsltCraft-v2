@@ -1,6 +1,6 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -8,220 +8,136 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using XsltCraft.Application.Ai;
+using XsltCraft.Application.Ai.Chat;
 
 namespace XsltCraft.Infrastructure.Ai;
 
-/// <summary>
-/// Google Generative Language API (Gemini) — streamGenerateContent SSE.
-/// Yalnızca Ai:Gemini:Enabled=true ise DI'a kaydedilir.
-/// </summary>
-public class GeminiAssistantProvider : IAiAssistantProvider
+/// <summary>Google Generative Language API (Gemini) — streamGenerateContent SSE. Yalnız Ai:Gemini:Enabled=true ise kayıtlıdır.</summary>
+public class GeminiAssistantProvider(IHttpClientFactory httpClientFactory, IOptions<AiOptions> options, ILogger<GeminiAssistantProvider> logger)
+    : IAiAssistantProvider
 {
-    public string Name => "gemini";
-    public bool SupportsVision => !string.IsNullOrWhiteSpace(_options.Gemini.ApiKey);
-
     private const string BaseEndpoint = "https://generativelanguage.googleapis.com/v1beta/models";
 
-    private readonly IHttpClientFactory _httpClientFactory;
-    private readonly AiOptions _options;
-    private readonly ILogger<GeminiAssistantProvider> _logger;
+    private readonly GeminiOptions _options = options.Value.Gemini;
 
-    internal static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    };
+    internal static readonly JsonSerializerOptions JsonOptions = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
-    public GeminiAssistantProvider(
-        IHttpClientFactory httpClientFactory,
-        IOptions<AiOptions> options,
-        ILogger<GeminiAssistantProvider> logger)
+    public string Name => "gemini";
+    public string DisplayName => "Gemini";
+    public bool IsConfigured => !string.IsNullOrWhiteSpace(_options.ApiKey) && !string.IsNullOrWhiteSpace(_options.Model);
+    public bool SupportsVision => IsConfigured;
+    public bool Supports(AiModelTier tier) => tier == AiModelTier.Standard || !string.IsNullOrWhiteSpace(_options.StrongModel);
+
+    public async IAsyncEnumerable<AiReplyPart> StreamAsync(
+        IReadOnlyList<AiChatMessage> messages, AiModelTier tier, [EnumeratorCancellation] CancellationToken ct)
     {
-        _httpClientFactory = httpClientFactory;
-        _options = options.Value;
-        _logger = logger;
+        var model = tier == AiModelTier.Strong ? _options.StrongModel : _options.Model;
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{BaseEndpoint}/{Uri.EscapeDataString(model)}:streamGenerateContent?alt=sse")
+        {
+            Content = JsonContent.Create(BuildPayload(messages, tier, _options), options: JsonOptions),
+        };
+        request.Headers.Add("x-goog-api-key", _options.ApiKey);
+
+        var source = new AiReplySource(Name, DisplayName, TimeSpan.FromSeconds(_options.FirstTokenTimeoutSeconds), (status, _) => Describe(status, model));
+        var any = false;
+        Usage? usage = null;
+        await foreach (var line in AiReplyLines.ReadAsync(httpClientFactory.CreateClient("gemini"), request, source, logger, ct))
+        {
+            if (Parse(line) is not { } chunk) continue;
+            usage = chunk.UsageMetadata ?? usage;
+            if (chunk.PromptFeedback?.BlockReason is { Length: > 0 } reason) throw Blocked(reason);
+            if (chunk.Candidates is not [{ } candidate, ..]) continue;
+
+            var text = string.Concat(candidate.Content?.Parts.Where(p => p.Thought != true).Select(p => p.Text) ?? []);
+            if (text.Length > 0)
+            {
+                any = true;
+                yield return new AiReplyPart(text);
+            }
+            if (string.IsNullOrEmpty(candidate.FinishReason)) continue;
+            if (!any && candidate.FinishReason is not ("STOP" or "MAX_TOKENS")) throw Blocked(candidate.FinishReason);
+            // Metin başladıktan sonra gelen SAFETY, RECITATION gibi nedenler de cevabı yarıda keser.
+            yield return new AiReplyPart(string.Empty, new AiReplyEnd(model, candidate.FinishReason != "STOP",
+                usage?.PromptTokenCount ?? 0, (usage?.CandidatesTokenCount ?? 0) + (usage?.ThoughtsTokenCount ?? 0)));
+            yield break;
+        }
+        throw new AiProviderException("gemini_stalled", any ? "Gemini cevabı yarıda kesildi." : "Gemini boş cevap verdi.", transient: true);
     }
 
-    public async IAsyncEnumerable<AiChunk> StreamAsync(
-        AiRequest req,
-        string prompt,
-        [EnumeratorCancellation] CancellationToken ct)
+    private GeminiChunk? Parse(string line)
     {
-        var cfg = _options.Gemini;
-        if (string.IsNullOrWhiteSpace(cfg.ApiKey))
-            throw new AiProviderUnavailableException("gemini_no_key", "Gemini API key tanımlı değil.");
-
-        var client = _httpClientFactory.CreateClient("gemini");
-        var payload = BuildPayload(req, prompt, cfg);
-
-        var url = $"{BaseEndpoint}/{Uri.EscapeDataString(cfg.Model)}:streamGenerateContent?alt=sse&key={Uri.EscapeDataString(cfg.ApiKey)}";
-
-        using var request = new HttpRequestMessage(HttpMethod.Post, url)
-        {
-            Content = JsonContent.Create(payload, options: JsonOptions),
-        };
-
-        using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        connectCts.CancelAfter(TimeSpan.FromSeconds(cfg.ConnectTimeoutSeconds));
-
-        HttpResponseMessage response;
+        if (!line.StartsWith("data:", StringComparison.Ordinal)) return null;
         try
         {
-            response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, connectCts.Token);
+            return JsonSerializer.Deserialize<GeminiChunk>(line.AsSpan(5));
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (JsonException ex)
         {
-            throw new AiProviderTimeoutException("gemini_connect_timeout", "Gemini'ye bağlanılamadı.");
+            logger.LogWarning(ex, "Gemini SSE satırı okunamadı.");
+            return null;
         }
-        catch (HttpRequestException ex)
-        {
-            throw new AiProviderUnavailableException("gemini_unavailable", $"Gemini erişilemez: {ex.Message}", ex);
-        }
-
-        if (!response.IsSuccessStatusCode)
-        {
-            var body = await response.Content.ReadAsStringAsync(ct);
-            response.Dispose();
-            throw new AiProviderUnavailableException("gemini_http_error",
-                $"Gemini HTTP {(int)response.StatusCode}: {body}");
-        }
-
-        await using var stream = await response.Content.ReadAsStreamAsync(ct);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-
-        using var firstTokenCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        firstTokenCts.CancelAfter(TimeSpan.FromSeconds(cfg.FirstTokenTimeoutSeconds));
-
-        bool firstTokenReceived = false;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-
-        while (true)
-        {
-            string? line;
-            try
-            {
-                line = await reader.ReadLineAsync(firstTokenReceived ? ct : firstTokenCts.Token);
-            }
-            catch (OperationCanceledException) when (!firstTokenReceived && !ct.IsCancellationRequested)
-            {
-                response.Dispose();
-                throw new AiProviderTimeoutException("gemini_first_token_timeout",
-                    "Gemini ilk token süresinde gelmedi.");
-            }
-
-            if (line is null) break;
-            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
-
-            var json = line[5..].Trim();
-            if (json.Length == 0) continue;
-
-            GeminiStreamChunk? evt;
-            try { evt = JsonSerializer.Deserialize<GeminiStreamChunk>(json); }
-            catch (JsonException ex)
-            {
-                _logger.LogWarning(ex, "Gemini SSE parse hatası: {Line}", line);
-                continue;
-            }
-            if (evt is null) continue;
-
-            var candidate = evt.Candidates?.FirstOrDefault();
-            if (candidate is null) continue;
-
-            var text = candidate.Content?.Parts?
-                .Select(p => p.Text)
-                .Where(t => !string.IsNullOrEmpty(t))
-                .Aggregate(string.Empty, (a, b) => a + b);
-
-            if (!string.IsNullOrEmpty(text))
-            {
-                firstTokenReceived = true;
-                yield return new AiChunk { Type = "delta", Text = text };
-            }
-
-            if (!string.IsNullOrEmpty(candidate.FinishReason))
-            {
-                if (candidate.FinishReason == "MAX_TOKENS")
-                    yield return new AiChunk { Type = "delta", Text = "\n\n_[Cevap max_tokens limitine ulaştı.]_" };
-
-                yield return new AiChunk
-                {
-                    Type = "done",
-                    Provider = Name,
-                    Model = cfg.Model,
-                    Ms = sw.ElapsedMilliseconds,
-                };
-                response.Dispose();
-                yield break;
-            }
-        }
-
-        response.Dispose();
     }
+
+    private AiProviderException Blocked(string reason)
+    {
+        logger.LogWarning("Gemini cevap üretmedi: {Reason}", reason);
+        return new AiProviderException("gemini_blocked", "Gemini bu isteği cevaplamadı.");
+    }
+
+    private static AiProviderException Describe(HttpStatusCode status, string model) => status switch
+    {
+        HttpStatusCode.TooManyRequests => new("gemini_rate_limited", "Gemini kullanım sınırı doldu."),
+        HttpStatusCode.NotFound => new("gemini_model_not_found", $"Gemini modeli bulunamadı ({model})."),
+        HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => new("gemini_auth", "Gemini anahtarı kabul edilmedi.", providerDown: true),
+        HttpStatusCode.BadRequest => new("gemini_bad_request", "Gemini isteği kabul etmedi."),
+        _ => new("gemini_http_error", "Gemini şu an cevap veremiyor.", transient: status >= HttpStatusCode.InternalServerError),
+    };
 
     /// <summary>İstek gövdesini kurar (saf; ağ yok) — payload testleri için ayrı.</summary>
-    internal static GeminiRequest BuildPayload(AiRequest req, string prompt, GeminiOptions cfg)
+    internal static GeminiRequest BuildPayload(IReadOnlyList<AiChatMessage> messages, AiModelTier tier, GeminiOptions options) => new()
     {
-        if (req.Task != AiTaskKind.Assistant)
+        SystemInstruction = messages.FirstOrDefault(m => m.Role == AiChatRole.System) is { } system
+            ? new GeminiContent { Parts = [new GeminiPart { Text = system.Content }] }
+            : null,
+        Contents =
+        [
+            .. messages.Where(m => m.Role != AiChatRole.System).Select(m => new GeminiContent
+            {
+                Role = m.Role == AiChatRole.Assistant ? "model" : "user",
+                // Görseller metinden önce gelir (Gemini önerisi); görsel parçasında "text" alanı olmaz.
+                Parts =
+                [
+                    .. (m.Images ?? []).Select(i => new GeminiPart { InlineData = new GeminiInlineData { MimeType = i.MimeType, Data = i.Base64 } }),
+                    new GeminiPart { Text = m.Content },
+                ],
+            }),
+        ],
+        GenerationConfig = new GeminiGenerationConfig
         {
-            return new GeminiRequest
-            {
-                Contents = [new GeminiContent { Role = "user", Parts = [new GeminiPart { Text = prompt }] }],
-                GenerationConfig = new GeminiGenerationConfig { MaxOutputTokens = cfg.MaxTokens },
-            };
-        }
-
-        // 1M token pencere → TAM .xslt dosyası ham gönderilir; model şablonun tamamını bilir.
-        var providerMessages = PromptTemplates.BuildAssistant(req, cfg.ContextBudget);
-        var systemMsg = providerMessages.FirstOrDefault(m => m.Role == "system");
-        var contents = providerMessages
-            .Where(m => m.Role != "system")
-            .Select(m => new GeminiContent
-            {
-                Role = m.Role == "assistant" ? "model" : "user",
-                Parts = BuildParts(m),
-            })
-            .ToList();
-
-        return new GeminiRequest
-        {
-            SystemInstruction = systemMsg is null ? null : new GeminiContent
-            {
-                Parts = [new GeminiPart { Text = systemMsg.Content }],
-            },
-            Contents = contents,
-            GenerationConfig = new GeminiGenerationConfig { MaxOutputTokens = cfg.MaxTokens },
-        };
-    }
-
-    /// <summary>Görseller metinden ÖNCE gelir (Gemini önerisi); görsel part'ında "text" alanı olmaz.</summary>
-    private static List<GeminiPart> BuildParts(ProviderMessage m)
-    {
-        var parts = new List<GeminiPart>();
-        if (m.Images is { Count: > 0 })
-            parts.AddRange(m.Images.Select(img => new GeminiPart
-            {
-                InlineData = new GeminiInlineData { MimeType = img.MimeType, Data = img.Base64 },
-            }));
-        parts.Add(new GeminiPart { Text = m.Content });
-        return parts;
-    }
+            MaxOutputTokens = options.MaxTokens,
+            ThinkingConfig = tier == AiModelTier.Strong && !string.IsNullOrWhiteSpace(options.StrongThinkingLevel)
+                ? new GeminiThinkingConfig { ThinkingLevel = options.StrongThinkingLevel }
+                : null,
+        },
+    };
 
     internal sealed class GeminiRequest
     {
         [JsonPropertyName("system_instruction")] public GeminiContent? SystemInstruction { get; set; }
-        [JsonPropertyName("contents")] public List<GeminiContent> Contents { get; set; } = new();
+        [JsonPropertyName("contents")] public List<GeminiContent> Contents { get; set; } = [];
         [JsonPropertyName("generationConfig")] public GeminiGenerationConfig? GenerationConfig { get; set; }
     }
 
     internal sealed class GeminiContent
     {
         [JsonPropertyName("role")] public string? Role { get; set; }
-        [JsonPropertyName("parts")] public List<GeminiPart> Parts { get; set; } = new();
+        [JsonPropertyName("parts")] public List<GeminiPart> Parts { get; set; } = [];
     }
 
     internal sealed class GeminiPart
     {
-        // Null olabilir: görsel part'ında "text" gönderilirse Gemini 400 döner (WhenWritingNull ile atlanır).
         [JsonPropertyName("text")] public string? Text { get; set; }
+        [JsonPropertyName("thought")] public bool? Thought { get; set; }
         [JsonPropertyName("inline_data")] public GeminiInlineData? InlineData { get; set; }
     }
 
@@ -234,16 +150,36 @@ public class GeminiAssistantProvider : IAiAssistantProvider
     internal sealed class GeminiGenerationConfig
     {
         [JsonPropertyName("maxOutputTokens")] public int MaxOutputTokens { get; set; }
+        [JsonPropertyName("thinkingConfig")] public GeminiThinkingConfig? ThinkingConfig { get; set; }
     }
 
-    private sealed class GeminiStreamChunk
+    internal sealed class GeminiThinkingConfig
+    {
+        [JsonPropertyName("thinkingLevel")] public string ThinkingLevel { get; set; } = string.Empty;
+    }
+
+    private sealed class GeminiChunk
     {
         [JsonPropertyName("candidates")] public List<GeminiCandidate>? Candidates { get; set; }
+        [JsonPropertyName("promptFeedback")] public GeminiPromptFeedback? PromptFeedback { get; set; }
+        [JsonPropertyName("usageMetadata")] public Usage? UsageMetadata { get; set; }
     }
 
     private sealed class GeminiCandidate
     {
         [JsonPropertyName("content")] public GeminiContent? Content { get; set; }
         [JsonPropertyName("finishReason")] public string? FinishReason { get; set; }
+    }
+
+    private sealed class GeminiPromptFeedback
+    {
+        [JsonPropertyName("blockReason")] public string? BlockReason { get; set; }
+    }
+
+    private sealed class Usage
+    {
+        [JsonPropertyName("promptTokenCount")] public int PromptTokenCount { get; set; }
+        [JsonPropertyName("candidatesTokenCount")] public int CandidatesTokenCount { get; set; }
+        [JsonPropertyName("thoughtsTokenCount")] public int ThoughtsTokenCount { get; set; }
     }
 }

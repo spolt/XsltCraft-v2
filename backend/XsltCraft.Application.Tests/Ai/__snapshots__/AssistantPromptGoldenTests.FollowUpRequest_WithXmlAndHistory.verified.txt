@@ -1,0 +1,40 @@
+﻿### User
+Fatura No yazısını Belge No yap
+[1 screenshot(s) were attached; they are no longer available]
+
+### Assistant
+Fatura No yazısını Belge No yaptım.
+[the user applied this change; it is now at line(s) 5]
+
+### User
+<outline note="whole template, 26 lines">
+2–25 template match=/
+</outline>
+<invoice_xml note="field paths in the user's document; values are masked">
+n1:Invoice/cbc:ID = metin(16 kr)
+n1:Invoice/cac:InvoiceLine/cbc:InvoicedQuantity[@unitCode='C62'] = 99 (x2)
+n1:Invoice/cac:InvoiceLine/cac:Item/cbc:Name = metin(6 kr) (x2)
+</invoice_xml>
+<code>
+--- lines 8–23 | why: "Miktar" kolonunun değer hücresi (başlık satır 12); miktar → InvoicedQuantity; satır 12: etiket "Miktar" | inside: xsl:template[match=/] satır 2–25
+8| <table id="kalemler">
+9|  <tr>
+10|   <td>Sıra No</td>
+11|   <td>Mal Hizmet</td>
+12|   <td>Miktar</td>
+13|   <td>Tutar</td>
+14|  </tr>
+15|  <xsl:for-each select="n1:Invoice/cac:InvoiceLine">
+16|   <tr>
+17|    <td><xsl:value-of select="cbc:ID"/></td>
+18|    <td><xsl:value-of select="cac:Item/cbc:Name"/></td>
+19|    <td><xsl:value-of select="cbc:InvoicedQuantity"/></td>
+20|    <td><xsl:value-of select="cbc:LineExtensionAmount"/></td>
+21|   </tr>
+22|  </xsl:for-each>
+23| </table>
+</code>
+<column label="Miktar">header cell: line 12 · value cell: line 19 — a change to this column needs an edit block for each of these lines</column>
+<request>
+Miktar kolonunu kaldır
+</request>

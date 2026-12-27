@@ -1,19 +1,23 @@
-# Prompt eval pack — AI pattern pipeline
+# Prompt eval pack — AI asistanı
 
-> Roadmap'teki "prompt/ (AI pattern pack'leri)" eval'i. **Yeni Category=Eval testi eklenmedi** çünkü AI pipeline zaten **blocking** unit/golden testlerle kilitli; bunları `Category=Eval`'e taşımak (non-blocking) korumayı *zayıflatır*. Bu doküman o testleri prompt regresyon paketi olarak işaretler.
+> Yer bulma, düzenleme yerleştirme ve maskeleme modelsiz olduğu için **blocking** unit/golden testlerle kilitlidir (`XsltCraft.Application.Tests/Ai`); `Category=Eval`'e (non-blocking) taşınmaz. Gerçek modelle uçtan uca ölçüm API anahtarı ve kota ister, CI'da koşmaz. Mimari: `docs/ecc/architecture/ai-system.md`.
 
-## Mevcut koruma (XsltCraft.Application.Tests/Ai)
+## Mevcut koruma
+
 | Test | Neyi kilitler |
 |------|---------------|
-| `PatternSelectorTests` | UBL-TR tetikleyici → doğru pattern pack seçimi (invoice-note, supplier/customer-party-address, invoice-line, legal-monetary-total, …); XSLT sinyali; **≤4 pattern** sınırı |
-| `PromptRegistryTests` | Embedded `Prompts/Core` + `Prompts/Patterns/*.md` yükleme, YAML frontmatter parse |
-| `BuildMessagesGoldenTests` | `PromptTemplates.BuildMessages` çıktısı (first turn / multi-turn history / refactor) — Verify golden snapshot |
-| `IntentClassifierTests` | Code vs Smalltalk niyet ayrımı |
-| `XsltSummarizerTests` | XSLT yapı özeti (regex, mid-edit güvenli) |
+| `Retrieval/XsltLocatorTests` | Türkçe istek → şablondaki doğru satırlar; tablo kolonunda başlık + değer hücresi |
+| `Edits/EditBlockParserTests` | Modelin yazdığı blokların tanınması (eksik kapanış, kod çiti, bölünmüş işaret) |
+| `Edits/EditApplierTests` | Blokların yerleştirilmesi: değişen yer dışında tek bayt oynamaz, belirsiz blok uygulanmaz |
+| `Edits/MoveResolverTests` | Taşımada satır/hücre bütünlüğü, koşul, döngü ve XPath bağlamı |
+| `Assistant/AssistantSessionTests` | Uçtan uca akış (sahte model, gerçek derleme): düzeltme turu, ek satır, yedeğe geçme, yarım öneri, karekod verisinin korunması |
+| `Assistant/AssistantPromptGoldenTests` | Modele giden mesajların tamamı — Verify golden snapshot |
+| `Retrieval/XmlPrivacyTests` | XML değerleri modele açık gitmez |
+| `Source/HostileSourceTests` | Bozuk ya da kötü niyetli girdide dizinleme sınırları |
 
-## Kural: yeni pattern pack eklerken
-1. `Prompts/Patterns/<Yeni>.md` ekle.
-2. `PatternSelectorTests.Cases`'e tetikleyici → `<yeni-id>` case'i ekle.
-3. Davranış değiştiyse `BuildMessagesGoldenTests` golden snapshot'ını **bilinçli** güncelle (`.received` → `.verified`).
+## Kurallar
 
-Bu testler ana suite'te (blocking) koşar; ayrıca bir non-blocking kopya tutulmaz (duplicate logic yok).
+1. Yer bulunamayan bir istek görüldüyse önce `XsltLocatorTests`'e ekle, sonra `UblLexicon` / `TurkishText` / `XsltLocator`'ı düzelt.
+2. Derlenen ama yanlış sonuç veren öneri görüldüyse `EditEvaluator` ya da `MoveResolver`'a denetim + test ekle.
+3. Prompt değiştiyse `AssistantPromptGoldenTests` snapshot'ını **bilinçli** güncelle (`.received` → `.verified`).
+4. Model adı değişince önce birkaç gerçek istekle dene: bir yazıyı değiştir, bir satırı ve bir kolonu kaldır, iki kolonun yerini değiştir, "bu değer nereden geliyor?" diye sor. Bugünkü modellerin sonuçları `docs/ecc/plans/ai-assistant-v2.md` §2'de; onları üreten ölçüm aracı depoda değildir.

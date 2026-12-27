@@ -110,7 +110,12 @@ export default function AdminAiPage() {
     }
   }
 
-  const ollamaModel = providers?.find(p => p.name === 'ollama')?.model
+  // Bilinmeyen tercih "auto" sayılır: Gemini önce, yerel model yedek.
+  const [primary, backup] = provider === 'ollama' ? ['ollama', 'gemini'] : ['gemini', 'ollama']
+  const withModel = (name: string) => {
+    const model = providers?.find(p => p.name === name)?.model
+    return <span className="font-mono">{name}{model ? ` (${model})` : ''}</span>
+  }
 
   return (
     <AdminPage>
@@ -145,8 +150,7 @@ export default function AdminAiPage() {
             </div>
             {error && <Banner>{error}</Banner>}
             <div className="border-t border-ui-line pt-3 text-[12px] text-tx-muted">
-              Birincil sağlayıcı: <span className="font-mono">ollama{ollamaModel ? ` (${ollamaModel})` : ''}</span>. Sunucuda kurulu olmalı:{' '}
-              <code className="rounded bg-ui-hover px-1 py-0.5 font-mono text-tx-2">ollama serve</code>.
+              Önce {withModel(primary)} denenir, cevap veremezse {withModel(backup)}.
             </div>
           </>
         )}
@@ -199,7 +203,7 @@ export default function AdminAiPage() {
           </div>
         )}
         <div className="border-t border-ui-line pt-2.5 text-[12px] text-tx-muted">
-          Otomatik: Ollama → Gemini sırasıyla denenir. Gemini seçildiğinde cloud önce denenir, Ollama yedek kalır. DB'ye yazıldığından restart gerekmez.
+          Diğer sağlayıcı yedek kalır. Yerel model ekran kartı ister; kartı olmayan sunucuda bir cevap dakikalar sürebilir. DB'ye yazıldığından restart gerekmez.
         </div>
       </Card>
 
@@ -230,7 +234,7 @@ export default function AdminAiPage() {
           )}
           {providers && providers.length > 0 && (
             <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
-              {providers.map(p => <ProviderRow key={p.name} p={p} />)}
+              {providers.map(p => <ProviderRow key={p.name} p={p} primary={p.name === primary} />)}
             </ul>
           )}
         </div>
@@ -305,18 +309,18 @@ export default function AdminAiPage() {
 }
 
 const PROVIDER_OPTIONS = [
-  { value: 'auto', label: 'Otomatik', hint: 'Ollama → Gemini' },
+  { value: 'auto', label: 'Otomatik', hint: 'Gemini → Ollama' },
   { value: 'ollama', label: 'Ollama (yerel)', hint: 'Her zaman önce Ollama' },
   { value: 'gemini', label: 'Gemini (cloud)', hint: 'Her zaman önce Gemini' },
 ]
 
-function ProviderRow({ p }: { p: AiProviderHealth }) {
+function ProviderRow({ p, primary }: { p: AiProviderHealth; primary: boolean }) {
   const status = !p.configured
     ? { Icon: MinusCircle, tone: 'gray' as const, label: 'Devre dışı' }
     : p.available
       ? { Icon: CheckCircle2, tone: 'green' as const, label: 'Çalışıyor' }
       : { Icon: AlertCircle, tone: 'red' as const, label: 'Erişilemez' }
-  const role = p.name === 'ollama' ? 'Birincil' : 'Yedek (cloud)'
+  const role = primary ? 'Birincil' : 'Yedek'
   return (
     <li className="flex flex-wrap items-center gap-3 rounded-[10px] border border-ui-line bg-ui-side px-3.5 py-3">
       <span

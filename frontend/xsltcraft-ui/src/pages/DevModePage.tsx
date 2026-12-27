@@ -70,6 +70,7 @@ export default function DevModePage() {
 
   // Editör işlevleri ve sayfadaki tek XML / tek görsel girişi.
   const goToRef = useRef<((term: string) => void) | null>(null)
+  const revealLineRef = useRef<((lineNumber: number) => void) | null>(null)
   const insertTextAtLineRef = useRef<((lineNumber: number, text: string) => void) | null>(null)
   const focusEditorRef = useRef<(() => void) | null>(null)
   const xmlInputRef = useRef<HTMLInputElement>(null)
@@ -277,8 +278,9 @@ export default function DevModePage() {
                   layoutMode={layoutMode}
                   applyLayout={applyLayout}
                   onChange={setManualXslt}
-                  onEditorReady={({ goTo, insertTextAtLine, focus }) => {
+                  onEditorReady={({ goTo, revealLine, insertTextAtLine, focus }) => {
                     goToRef.current = goTo
+                    revealLineRef.current = revealLine
                     insertTextAtLineRef.current = insertTextAtLine
                     focusEditorRef.current = focus
                   }}
@@ -311,6 +313,7 @@ export default function DevModePage() {
                     xsltCursorLine={cursor?.line}
                     xmlDeclarationMissing={diag.declProblem != null}
                     onApplyXslt={applyAiXslt}
+                    onRevealLine={(line) => revealLineRef.current?.(line)}
                     confirmLeave={confirmLeave}
                   />
                 </div>

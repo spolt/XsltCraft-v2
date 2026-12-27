@@ -26,7 +26,7 @@ PRD'yi en az bir kere baştan sona oku. Özellikle şu bölümlere dikkat et:
 
 ## Mevcut durum (2026-03-27)
 
-> **Güncelleme (2026-06-20):** Bu doküman v1.4.0 sonrası kodla bağdaştırıldı. Eski/yanlış değerler düzeltildi: AI yedek sağlayıcı **Gemini** (Anthropic değil), Ollama modeli **`qwen2.5-coder:3b`**, backend proje adı **`XsltCraft.Api`** + test projeleri (`XsltCraft.Tests`, `XsltCraft.Application.Tests`), PartyInfo **tamamlandı**. Güncel ürün özeti için kök `README.md` esastır.
+> **Güncelleme (2026-06-20):** Bu doküman v1.4.0 sonrası kodla bağdaştırıldı. Eski/yanlış değerler düzeltildi: AI yedek sağlayıcı **Gemini** (Anthropic değil), Ollama modeli **`qwen2.5-coder:3b`** (2.2.0'dan beri `qwen3.5:9b`), backend proje adı **`XsltCraft.Api`** + test projeleri (`XsltCraft.Tests`, `XsltCraft.Application.Tests`), PartyInfo **tamamlandı**. Güncel ürün özeti için kök `README.md` esastır.
 
 Faz 1–5 büyük ölçüde tamamlandı. Son olarak aşağıdaki özellikler ve güvenlik düzeltmeleri eklendi:
 
@@ -311,22 +311,11 @@ var transform = SecureXslt.Compile(xslt);
 
 ## AI Asistan (opsiyonel)
 
-XSLT editöründe AI ile snippet üretme, refactor diff'i, hata açıklama ve Monaco ghost-text özellikleri **opsiyoneldir**. Sunucu başlangıçta `Ai:Enabled: false` ile gelir; admin runtime toggle ile DB'ye yazılarak açılır.
+XSLT editöründeki sohbet paneli ve "seçimi iyileştir" komutu **opsiyoneldir**. Sunucu `Ai:Enabled: false` ile gelir; yönetici `/admin/ai` sayfasından açar. Yapı ve gerekçesi: `docs/ecc/architecture/ai-system.md`, ADR 010.
 
-### Birincil sağlayıcı: Ollama (yerel)
+Asistanın çalışması için iki sağlayıcıdan **en az biri** gerekir. Tercih `auto` iken önce Gemini, cevap veremezse yerel model denenir; `ollama` seçilirse sıra terstir.
 
-```bash
-# 1) Ollama'yı kur — https://ollama.com/download
-# 2) Model indir (≈ 1.9 GB):
-ollama pull qwen2.5-coder:3b
-
-# 3) Sunucuyu çalıştır (varsayılan port 11434):
-ollama serve
-```
-
-Geliştirme makinesinde Ollama çalışmıyorsa AI istekleri `provider_unavailable` chunk'ı döner, kullanıcı toast olarak uyarı görür. Backend ayağa kalkmaya devam eder.
-
-### Yedek sağlayıcı: Gemini (cloud, opsiyonel)
+### Gemini (bulut)
 
 `appsettings.Development.json` (veya user-secrets):
 
@@ -335,60 +324,38 @@ Geliştirme makinesinde Ollama çalışmıyorsa AI istekleri `provider_unavailab
   "Enabled": true,
   "Gemini": {
     "Enabled": true,
-    "ApiKey": "<Google AI Studio'dan>",
-    "Model": "gemini-2.5-flash",
-    "ConnectTimeoutSeconds": 5,
-    "FirstTokenTimeoutSeconds": 15,
-    "MaxTokens": 2048
+    "ApiKey": "<Google AI Studio'dan>"
   }
 }
 ```
 
-`Gemini:Enabled: true` olduğunda DI'a kaydedilir; orchestrator Ollama'ya ulaşamadığında veya ilk token gelmediğinde **otomatik** Gemini'ye düşer. Gemini kapalıyken Ollama erişilemezse kullanıcıya net hata chunk'ı gönderilir. (Kayıtlı sağlayıcılar: `OllamaAssistantProvider` + `GeminiAssistantProvider` — Anthropic sağlayıcısı kodda yoktur.)
+Model adları varsayılandan gelir: `Model` = `gemini-3.5-flash-lite`, `StrongModel` = `gemini-helium` (yalnız düzeltme turunda; boş bırakılırsa kullanılmaz). Ücretsiz katmanda sınırlar bütün kullanıcılar için ortaktır (ölçüm sırasında Flash-Lite dakikada 15, günde 500 istek; Helium günde 20). Sınır dolunca istek yerel modele geçer.
 
-### Ekran görüntüsü (vision, 1.11.0)
+Gemini'ye soru, şablonun ilgili satırları ve XML'in alan yolları gider; XML değerleri maskelenir.
 
-Sohbete PNG/JPG ekran görüntüsü eklenebilir (📎, Ctrl+V, sürükle-bırak). Metin sohbeti `Model`'de kalır; görselli mesajlar ayrı vision modeline gider:
+### Ollama (yerel)
 
 ```bash
-ollama pull qwen2.5vl:3b
+# Ollama 0.40 veya üstü — https://ollama.com/download
+ollama pull qwen3.5:9b      # ~8 GB ekran belleği
+ollama serve                # varsayılan port 11434
 ```
 
-```jsonc
-"Ai": {
-  "Vision": { "Enabled": false, "GeminiFallback": true },   // admin UI DB'ye yazar
-  "Ollama": { "VisionModel": "qwen2.5vl:3b" }               // boş = Ollama görsel desteklemez
-}
-```
+Ekran kartı olmayan sunucuda bir cevap dakikalar sürer; orada `Ai:Ollama:Model` boş bırakılıp yalnız Gemini kullanılabilir. Hiçbir sağlayıcı cevap veremezse kullanıcı hata mesajı görür, uygulamanın geri kalanı etkilenmez.
 
-Ollama sunucusunda iki model birlikte kalsın (18 GB RAM): `OLLAMA_MAX_LOADED_MODELS=2`, `OLLAMA_NUM_PARALLEL=1` (Windows: `setx` + Ollama'yı yeniden başlat; Linux: `systemctl edit ollama` → `Environment=`). Admin → AI Asistan → **Ekran Görüntüsü (Vision)** kartından açılır; tercih "Ollama" iken Gemini istisnası aynı karttan yönetilir. Görseller saklanmaz/loglanmaz; Gemini'ye giderse o istek için Google'a iletilir.
+> **2.1.x'ten yükseltirken:** sunucudaki `appsettings.*.json` ya da ortam değişkenlerinde `Ai` altında yazılı eski değerler (`Model`, `NumCtx`, `MaxTokens`, süreler) yeni varsayılanları ezer. En kolayı `Ai:Gemini` altında yalnız `Enabled` ve `ApiKey`, `Ai:Ollama` altında yalnız `BaseUrl` (kullanılıyorsa `VisionModel`) bırakmaktır.
+
+### Ekran görüntüsü (vision)
+
+Sohbete PNG/JPG eklenebilir (📎, Ctrl+V, sürükle-bırak). Gemini anahtarı varsa ek ayar gerekmez. Yerelde görsel için `Ai:Ollama:VisionModel` doldurulur (`qwen3.5:9b` görsel de işler; ayrı bir model yazılırsa iki model bellekte yer değiştirir). `/admin/ai` → **Ekran Görüntüsü (Vision)** kartından açılır; tercih "Ollama" iken görselin Gemini'ye gidip gidemeyeceği aynı karttan yönetilir. Görseller saklanmaz ve loglanmaz.
 
 ### Açma/kapatma (admin)
 
-Backend ayağa kalktıktan sonra:
-
-1. Admin olarak giriş yap → sol menüden **Admin → AI Asistan** sayfası
+1. Admin olarak giriş yap → **Admin → AI Asistan**
 2. **Etkin/Devre dışı** anahtarıyla tüm kullanıcılar için aç/kapa
-3. **Sağlayıcı Durumu** panelinden Ollama'nın canlı erişilebilirliğini ve Gemini konfigürasyonunu kontrol et
+3. **Sağlayıcı Durumu** panelinden erişilebilirliği kontrol et
 
-DB'ye yazılan flag (`feature_flags` tablosu, key `ai.enabled`) `appsettings.Ai.Enabled` değerini override eder. Cache TTL 15 sn — değişiklik en geç 15 sn içinde tüm kullanıcılarda etkili olur.
-
-### Mimari notları
-
-- Sağlayıcı arayüzü: `IAiAssistantProvider.StreamAsync(req, prompt, ct) : IAsyncEnumerable<AiChunk>` — `CancellationToken` zorunlu, varsayılan parametresi yok.
-- **Mid-stream fallback yapılmaz**: ilk chunk geldikten sonra bağlantı koparsa yeni provider denenmez; kullanıcıya hata chunk'ı gönderilir (stream yeniden başlatılmaz, model halüsinasyonu birleşmez).
-- Iki ayrı `CancellationTokenSource`: `ConnectTimeoutSeconds` (TCP/TLS handshake) + `FirstTokenTimeoutSeconds` (model warmup). Tek timeout yetmez — bağlantı kurulur ama model yüklenirken 15+ sn bekleyebilir.
-- NDJSON streaming: `Response.BodyWriter` (`PipeWriter`) + her chunk sonrası `FlushAsync`. Buffer/MemoryStream **kullanma** — byte anında TCP'ye iner.
-- Rate limit: `ai-ghost-text` (15 req/dk/user) ve `ai-assistant` (30 req/dk/user) — per-user partition.
-- Refactor dialog ve panel snippet apply, kullanıcı kabul etmeden **otomatik insert yapmaz** ve önce `/api/preview/validate-xslt` ile sözdizimi kontrolü yapar.
-
-### Yeni AI özelliği eklerken
-
-1. Yeni `AiTaskKind` ekle ([AiModels.cs](backend/XsltCraft.Application/Ai/AiModels.cs)).
-2. `PromptTemplates.Build` switch'ine yeni `<output_format>` ekle.
-3. Controller'a yeni endpoint + uygun rate limit policy seç.
-4. Frontend'de `aiAssistantService.AiTaskKind`'a ekle, panel/Monaco entegrasyonu yap.
-5. UI'da `aiEnabled` kontrolünü unutma (`useAiStore(s => s.enabled === true)`).
+DB'ye yazılan flag (`feature_flags`, key `ai.enabled`) `Ai:Enabled` değerini ezer; değişiklik en geç 15 sn içinde etkili olur.
 
 ---
 

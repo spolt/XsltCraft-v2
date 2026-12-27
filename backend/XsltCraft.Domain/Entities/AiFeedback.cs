@@ -1,9 +1,7 @@
 namespace XsltCraft.Domain.Entities;
 
 /// <summary>
-/// Kullanıcının bir AI asistan yanıtı için verdiği geri bildirim.
-/// Pozitif kayıtlar sonraki sorularda few-shot örnek (exemplar) olarak prompt'a enjekte edilir;
-/// admin tarafından <see cref="IsGlobal"/> ile tüm kullanıcıların havuzuna terfi ettirilebilir.
+/// Kullanıcının bir AI asistan yanıtı için verdiği geri bildirim. Yalnız ölçüm içindir; prompt'a girmez.
 /// </summary>
 public class AiFeedback
 {
@@ -20,9 +18,8 @@ public class AiFeedback
     /// <summary>Yanıttaki değişiklik editöre "Uygula" ile uygulandıysa true.</summary>
     public bool Applied { get; set; }
 
-    /// <summary>Admin bu örneği global havuza terfi ettiyse true.</summary>
+    /// <summary>2.2.0'dan önceki örnek havuzundan kalan kolonlar; artık yazılmaz ve okunmaz.</summary>
     public bool IsGlobal { get; set; }
-
     public DateTime? PromotedAt { get; set; }
     public Guid? PromotedByUserId { get; set; }
     public DateTime CreatedAt { get; set; }

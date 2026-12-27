@@ -3,7 +3,7 @@ import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { Panel, Group as PanelGroup, Separator as PanelResizeHandle, useGroupRef, usePanelRef, type Layout } from 'react-resizable-panels'
 import { TriangleAlert, Save, Download, Sparkles, Eye } from 'lucide-react'
 import { useAiStore } from '../store/aiStore'
-import AiAssistantPanel, { type AiPrompt } from '../components/ai/AiAssistantPanel'
+import AiAssistantPanel, { type AiPrompt, type AiQuestion } from '../components/ai/AiAssistantPanel'
 import AiRefactorDialog from '../components/ai/AiRefactorDialog'
 import type { ProblemItem } from '../components/xslt-editor/ProblemsPanel'
 import type { editor as MonacoEditor } from 'monaco-editor'
@@ -24,7 +24,7 @@ import {
   separatorCls,
 } from '../components/xslt-editor/editorLayouts'
 import {
-  aiPromptForProblem,
+  aiQuestionForProblem,
   LEAVE_CONFIRM,
   looksMinified,
   formatXmlForDisplay,
@@ -131,11 +131,10 @@ export default function XsltEditorPage() {
   // (ör. imza sindirimlerini birebir) görmek isterse kapatabilir.
   const [xmlPretty, setXmlPretty] = useState(true)
 
-  // XML editor cursor / selection — AI bağlam kırpma için
-  const [xmlCursorLine, setXmlCursorLine] = useState<number | undefined>()
+  // XML Kaynak'taki seçim AI sorusuna eklenir.
   const [xmlSelection, setXmlSelection] = useState<string | undefined>()
 
-  // XSLT editor cursor / selection — AI template alaka skoru için
+  // XSLT imleci ve seçimi: AI "burayı", "seçili" gibi sözleri bunlarla anlar.
   const [xsltCursorLine, setXsltCursorLine] = useState<number | undefined>()
   const [xsltCursorCol, setXsltCursorCol] = useState<number | undefined>()
   const [xsltSelection, setXsltSelection] = useState<string | undefined>()
@@ -302,14 +301,14 @@ export default function XsltEditorPage() {
    * Nonce sayacı ref: aynı soru iki kez sorulursa metin özdeş olur, artan sayaç
    * ikinci tetiklemeyi garantiler.
    */
-  function askAi(text: string) {
-    setAiPrompt({ nonce: ++aiNonceRef.current, text })
+  function askAi(question: AiQuestion) {
+    setAiPrompt({ nonce: ++aiNonceRef.current, ...question })
     setAiMounted(true)
     setAiOpen(true)
   }
 
   function openAiForProblem(problem: ProblemItem) {
-    askAi(aiPromptForProblem(problem, xsltContent, xmlContent))
+    askAi(aiQuestionForProblem(problem, xmlContent))
   }
 
   // Düz AI açılışı: yalnızca paneli göster, soru gönderme; mevcut sohbet korunur.
@@ -646,7 +645,7 @@ export default function XsltEditorPage() {
 
   // XML Kaynak sekmesinde gösterilecek metin. Yalnızca minify edilmiş belgeler
   // biçimlendirilir: zaten satırlara yayılmış bir XML'e dokunmayınca problem panelinden
-  // "satıra git" ve AI'ya giden imleç-penceresi ham metinle birebir hizalı kalır.
+  // "satıra git" ham metinle birebir hizalı kalır.
   // Yalnızca well-formed belgeler biçimlendirilir: xml-formatter bozuk XML'de hata
   // fırlatmak yerine eksik kapanış etiketlerini KENDİSİ ekliyor — kullanıcıya dosyasında
   // olmayan içerik göstermek, tam da XML'i incelemeye çalışırken yanıltıcı olurdu.
@@ -658,10 +657,6 @@ export default function XsltEditorPage() {
 
   // Görüntülenen metin ham metinden farklıysa satır numaraları da kayar; kullanıcıyı uyar.
   const xmlDisplayReformatted = xmlContent != null && xmlDisplay !== xmlContent
-
-  // Biçimli görünümde imleç satırı ham XML ile farklı koordinat uzayındadır; AI bağlamı
-  // ham metni bu satıra göre pencerelediğinden yanlış (hatta boş) pencere üretirdi.
-  const aiXmlCursorLine = xmlDisplayReformatted ? undefined : xmlCursorLine
 
   // Önizleme panelini görünür yapar: tam ekrandan çıkar; sekmeli modda Önizleme sekmesine geçer
   // (AI yalnız gizlenir, sohbet korunur).
@@ -690,9 +685,6 @@ export default function XsltEditorPage() {
 
   function handleXmlEditorMount(editor: MonacoEditor.IStandaloneCodeEditor) {
     xmlEditorRef.current = editor
-    editor.onDidChangeCursorPosition(e => {
-      setXmlCursorLine(e.position.lineNumber)
-    })
     editor.onDidChangeCursorSelection(e => {
       const sel = editor.getModel()?.getValueInRange(e.selection) ?? ''
       setXmlSelection(sel.trim() || undefined)
@@ -1039,14 +1031,15 @@ export default function XsltEditorPage() {
                     <AiAssistantPanel
                       xslt={xsltContent}
                       xml={xmlContent}
-                      xmlCursorLine={aiXmlCursorLine}
                       xmlSelection={xmlSelection}
                       xsltCursorLine={xsltCursorLine}
                       xsltSelection={xsltSelection}
                       prompt={aiPrompt}
                       xmlDeclarationMissing={diag.declProblem != null}
                       onApplyXslt={applyAiChange}
+                      onRevealLine={(line) => revealLineRef.current?.(line)}
                       onClose={() => setAiOpen(false)}
+                      confirmLeave={confirmLeave}
                     />
                   </aside>
                 )}

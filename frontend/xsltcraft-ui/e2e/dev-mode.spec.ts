@@ -383,14 +383,21 @@ const previewFrames = () => page.locator('iframe[title="Canlı Önizleme"]')
 const tagMonaco = () => page.locator('.monaco-editor').first().evaluate((el) => { (el as HTMLElement).dataset.probe = 'same-node' })
 const expectSameMonaco = () => expect(page.locator('.monaco-editor').first()).toHaveAttribute('data-probe', 'same-node')
 
-/** Sohbet yanıtı taklit: model çıktısı deterministik değil, panelin davranışı sınanır. */
-async function mockAi(reply: () => string) {
+/** Sohbet yanıtı taklit: model çıktısı deterministik değil, panelin davranışı sınanır. Öneri, `oldText`in son geçtiği yerdedir. */
+async function mockAi(oldText: string, newText: string) {
   await page.route('**/api/ai/status', (route) => route.fulfill({ json: { enabled: true, vision: false }, headers: CORS() }))
-  await page.route('**/api/ai/assistant', (route) => route.fulfill({
-    headers: CORS(),
-    contentType: 'application/x-ndjson',
-    body: `${JSON.stringify({ type: 'delta', text: reply() })}\n${JSON.stringify({ type: 'done', provider: 'taklit', model: 'taklit', ms: 1 })}\n`,
-  }))
+  await page.route('**/api/ai/assistant', (route) => {
+    const xslt = route.request().postDataJSON().xslt as string
+    const start = xslt.lastIndexOf(oldText)
+    const line = xslt.slice(0, start).split('\n').length
+    const chunks = [
+      { type: 'context', lines: [{ start: line, end: line, label: 'E2E' }] },
+      { type: 'delta', text: 'E2E_CEVAP' },
+      { type: 'edits', edits: [{ start, startLine: line, endLine: line, oldText, newText }], verified: 'compiled' },
+      { type: 'done', provider: 'taklit', model: 'taklit', ms: 1 },
+    ]
+    return route.fulfill({ headers: CORS(), contentType: 'application/x-ndjson', body: chunks.map((c) => `${JSON.stringify(c)}\n`).join('') })
+  })
 }
 
 test('iki bölgeli yazım: aradaki imleç aynı içerikte kalır, tek geri-al adımıdır', async () => {
@@ -439,11 +446,10 @@ test('sunucu meşgul: 429 hata şeridi göstermez, Retry-After beklenir, değiş
 
 test('AI Asistan: sohbet sekme değişiminde kalır, uygulama geri alınır, AI sekmesinde iframe yok', async () => {
   const marker = '<!--E2E_AI-->'
-  let before = ''
-  await mockAi(() => `\`\`\`xml\n${before.replace(STYLESHEET_END, marker + STYLESHEET_END)}\n\`\`\``)
+  await mockAi(STYLESHEET_END, marker + STYLESHEET_END)
   await openDevMode()
   await tagMonaco()
-  before = await editorText()
+  const before = await editorText()
 
   const tabs = page.getByRole('tablist', { name: 'Önizleme bölmesi' })
   await tabs.getByRole('tab', { name: 'AI Asistan' }).click()
@@ -459,8 +465,14 @@ test('AI Asistan: sohbet sekme değişiminde kalır, uygulama geri alınır, AI 
   await expect(previewFrames()).toHaveCount(0)
   await expect(page.getByText('E2E_SORU')).toBeVisible()
 
+  const lastLine = before.split('\n').findLastIndex((l) => l.includes(STYLESHEET_END)) + 1
+  await page.getByRole('button', { name: `satır ${lastLine}` }).click()
+  await expect.poll(cursor).toMatchObject({ line: lastLine })
+  await page.getByRole('button', { name: 'Farkı gör' }).click()
+  await page.getByRole('dialog', { name: 'Önerilen değişiklik' }).getByRole('button', { name: 'Vazgeç' }).click()
+  expect(await editorText()).toBe(before)
+
   await apply.click()
-  await page.getByRole('button', { name: 'Uygula', exact: true }).click()
   await expect.poll(editorText).toContain(marker)
   await expect(dirtyLabel()).toBeVisible()
   await expectSameMonaco()
@@ -470,15 +482,13 @@ test('AI Asistan: sohbet sekme değişiminde kalır, uygulama geri alınır, AI 
   await expect.poll(editorText).toBe(before)
 })
 
-test('AI uygulaması metinden düşürdüğü varlığı kaybettirmez: compose bloğu yeniden yazar', async () => {
+test('AI önerisi beklerken eklenen varlık, öneri uygulanınca kaybolmaz', async () => {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64')
   const marker = '<!--E2E_AI-->'
   const block = 'data-xc-overrides'
-  let before = ''
-  await mockAi(() => `\`\`\`xml\n${before.replace(STYLESHEET_END, marker + STYLESHEET_END)}\n\`\`\``)
+  await mockAi(STYLESHEET_END, marker + STYLESHEET_END)
   await openDevMode()
-  before = await editorText()
-  expect(before).not.toContain(block)
+  expect(await editorText()).not.toContain(block)
 
   await page.getByRole('tablist', { name: 'Önizleme bölmesi' }).getByRole('tab', { name: 'AI Asistan' }).click()
   await page.getByLabel('AI Asistana sor').fill('E2E_SORU')
@@ -491,7 +501,6 @@ test('AI uygulaması metinden düşürdüğü varlığı kaybettirmez: compose b
   await expect.poll(editorText, { timeout: 15_000 }).toContain(block)
 
   await apply.click()
-  await page.getByRole('button', { name: 'Uygula', exact: true }).click()
   await expect.poll(editorText).toContain(marker)
   await expect.poll(editorText, { timeout: 15_000 }).toContain(block)
   await expect.poll(editorText).toContain(marker)
