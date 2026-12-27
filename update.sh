@@ -8,7 +8,7 @@ cp /opt/xsltcraft/backend/XsltCraft/appsettings.Production.json /tmp/appsettings
 cp /opt/xsltcraft/docker-compose.prod.yml /tmp/docker-compose.prod.yml.bak
 
 echo "==> Kod güncelleniyor..."
-git pull origin main
+git pull --no-rebase --ff-only origin main
 
 echo "==> Config geri yükleniyor..."
 cp /tmp/appsettings.Production.json.bak /opt/xsltcraft/backend/XsltCraft/appsettings.Production.json
